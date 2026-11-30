@@ -25,7 +25,7 @@ done
 # spoofed by a registry earlier in the search list. And pinned: a tag can be
 # moved to other content, a digest cannot. 'name:tag@sha256:<index digest>',
 # the tag kept so that readers and 'make bump-images' know what it is.
-CONTAINERFILES=(claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy claude-jail/egress-hardening/Containerfile.cache devcontainers/*/Containerfile mcp/*/Containerfile agents/*/Containerfile tests/Containerfile tests/integration/fixtures/mcp/*/Containerfile tests/integration/fixtures/agents/*/Containerfile)
+CONTAINERFILES=(claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.* devcontainers/*/Containerfile mcp/*/Containerfile agents/*/Containerfile tests/Containerfile tests/integration/fixtures/mcp/*/Containerfile tests/integration/fixtures/agents/*/Containerfile)
 pinned() { [[ $1 =~ ^[^@]+:[^/@]+@sha256:[0-9a-f]{64}$ ]]; }
 # image_policy WHAT IMAGE
 image_policy() {
