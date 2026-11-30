@@ -10,6 +10,9 @@
 # start the proxy with the development allowlist:
 #   ALLOW_DEV=1 ./setup-egress.sh      (see allowlist-dev)
 #
+# With the API key proxy ('make claude-auth', see setup-auth.sh), Claude
+# reaches Anthropic only through it and never holds the key.
+#
 # The hardening flags, limits, mounts and guards live in claude-jail/common.sh
 # (shared with the normal-network launcher).
 # =============================================================================
@@ -23,12 +26,23 @@ jail_settings
 jail_check_volumes
 jail_project_flags
 
+# The API key proxy ('make claude-auth'), when it exists: Claude reaches
+# Anthropic through it, with no key of its own, and its proxy leaves
+# Anthropic out (see "The API key proxy" in common.sh).
+JAIL_USE_AUTH="" JAIL_AUTH_FLAGS=() JAIL_AUTH_SETTINGS=""
+if jail_auth_on; then
+  JAIL_USE_AUTH=1
+  jail_auth_login_check
+  jail_auth_allowlist
+fi
+
 # A project with its own allowlist (in its profile, or JAIL_ALLOWLIST) goes
 # through its own proxy, created or started here when needed, and runs on that
 # proxy's own internal network (see "Per-project allowlist" in common.sh).
-# JAIL_PROXY and JAIL_PROXY_NET then name those.
+# So does every jail that uses the API key proxy. JAIL_PROXY and
+# JAIL_PROXY_NET then name those.
 JAIL_PROXY_NET="$JAIL_NET_INTERNAL"
-[ -z "$JAIL_ALLOWLIST_FILTER" ] || jail_project_proxy
+[ -z "$JAIL_ALLOWLIST_FILTER$JAIL_USE_AUTH" ] || jail_project_proxy
 
 # Make sure the proxy is actually RUNNING, not just present: the container
 # survives a reboot in the stopped state, and then Claude would start and fail
@@ -93,6 +107,12 @@ if podman container exists "$JAIL_CACHE" 2>/dev/null; then
   fi
 fi
 
+# Reached directly too, and found through /etc/hosts.
+if [ -n "$JAIL_USE_AUTH" ]; then
+  jail_auth_flags
+  NO_PROXY_HOSTS="$NO_PROXY_HOSTS,$JAIL_AUTH"
+fi
+
 # Save the project first, when its profile asks for it ('snapshot = on').
 [ "$JAIL_SNAPSHOT" = off ] || jail_snapshot_take
 
@@ -100,9 +120,10 @@ fi
 jail_watch_start
 
 # Arguments are handed to claude: 'claude-jailed --resume', 'claude-jailed -p ...',
-# after the MCP servers' --mcp-config, if any.
+# after the MCP servers' --mcp-config and the API key proxy's --settings, if any.
 # The label tells 'make egress-prune' which proxy this jail is using.
-# JAIL_MCP_CONFIG is one argument; the quotes in it are JSON, for claude.
+# JAIL_MCP_CONFIG and JAIL_AUTH_SETTINGS are one argument each; the quotes in
+# them are JSON, for claude.
 # shellcheck disable=SC2090
 podman run --rm \
   "${JAIL_FLAGS[@]}" \
@@ -116,6 +137,7 @@ podman run --rm \
   -e NO_PROXY="$NO_PROXY_HOSTS" \
   -e no_proxy="$NO_PROXY_HOSTS" \
   ${CACHE_FLAGS[@]+"${CACHE_FLAGS[@]}"} \
+  ${JAIL_AUTH_FLAGS[@]+"${JAIL_AUTH_FLAGS[@]}"} \
   ${JAIL_MCP_FLAGS[@]+"${JAIL_MCP_FLAGS[@]}"} \
   "${JAIL_PROJECT_FLAGS[@]}" \
-  "$JAIL_IMAGE" ${JAIL_MCP_CONFIG:+"$JAIL_MCP_CONFIG"} "$@"
+  "$JAIL_IMAGE" ${JAIL_MCP_CONFIG:+"$JAIL_MCP_CONFIG"} ${JAIL_AUTH_SETTINGS:+"$JAIL_AUTH_SETTINGS"} "$@"

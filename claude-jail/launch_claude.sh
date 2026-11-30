@@ -29,6 +29,14 @@ jail_project_flags
 NETWORK_FLAGS=()
 [ -n "${JAIL_NETWORK:-}" ] && NETWORK_FLAGS=(--network "$JAIL_NETWORK")
 
+# The API key proxy ('make claude-auth') is for claude-jailed: here Claude
+# gets no key, and a login made here would stop claude-jailed.
+if [ "$JAIL_AGENT" = claude ] && podman container exists "$JAIL_AUTH" 2>/dev/null; then
+  printf 'NOTE: %s holds your API key for claude-jailed only: here Claude has no key.\n' "$JAIL_AUTH" >&2
+  printf '      A login made here stays in %s, readable from the jail, and claude-jailed refuses to start then.\n' \
+    "${JAIL_VOLUMES[0]}" >&2
+fi
+
 # Save the project first, when its profile asks for it ('snapshot = on').
 [ "$JAIL_SNAPSHOT" = off ] || jail_snapshot_take
 

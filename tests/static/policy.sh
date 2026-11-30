@@ -81,6 +81,28 @@ if grep -qxF '  proxy_set_header Authorization "";' "$CACHE_CONF" &&
 fi
 check "$CACHE_CONF drops Authorization and Cookie, and sets proxy headers only at the http level" [ "$headers_ok" = yes ]
 
+# The API key proxy: the same rule, so the jail's placeholder never goes on
+# and the key (from key.conf, at the http level too) is on every request.
+# Only the two Messages API paths reach Anthropic: one proxy_pass each, and
+# everything else gets a 403.
+AUTH_CONF=claude-jail/egress-hardening/auth-nginx.conf
+auth_ok=no
+if grep -qxF '  proxy_set_header Authorization "";' "$AUTH_CONF" &&
+   grep -qxF '  proxy_set_header Cookie "";' "$AUTH_CONF" &&
+   grep -qxF '  include /tmp/key.conf;' "$AUTH_CONF" &&
+   ! grep -qE '^[[:space:]]{3,}(proxy_set_header|include)' "$AUTH_CONF"; then
+  auth_ok=yes
+fi
+check "$AUTH_CONF drops Authorization and Cookie, and sets proxy headers and the key only at the http level" [ "$auth_ok" = yes ]
+paths_ok=no
+if [ "$(grep -c 'proxy_pass ' "$AUTH_CONF")" = 2 ] &&
+   [ "$(grep -E '^[[:space:]]*location ' "$AUTH_CONF" | tr -s ' ' | paste -sd'|' -)" = \
+     ' location = /api/hello {| location = /v1/messages {| location = /v1/messages/count_tokens {| location / {' ] &&
+   grep -A2 -E '^[[:space:]]*location / \{' "$AUTH_CONF" | grep -q 'return 403;'; then
+  paths_ok=yes
+fi
+check "$AUTH_CONF forwards POST /v1/messages and count_tokens only, and refuses the rest" [ "$paths_ok" = yes ]
+
 # The jail runs the tests against what the dev containers installed, so its
 # toolchains match theirs: the php variant uses the php dev container's PHP
 # and Composer images (same tag and digest), and Node has the same major as

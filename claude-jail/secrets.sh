@@ -10,6 +10,8 @@
 #                            'make mcp-up NAME=NAME' passes it to the server
 #   secrets.sh link DIR      for 'make devcontainer': the --env-file line,
 #                            only when the project already has a file
+#   secrets.sh auth          for 'make claude-auth': the file of the API key
+#                            that the API key proxy holds (setup-auth.sh)
 #
 # A file that exists is kept (and made private again if it is not). Values
 # are never printed.
@@ -125,9 +127,21 @@ cmd_mcp() {
   echo "Put NAME=value lines in it, then 'make mcp-up NAME=$name' (again) passes them to the server."
 }
 
+# The key file of the API key proxy, for setup-auth.sh ('make claude-auth').
+cmd_auth() {
+  secrets_file "$JAIL_SECRETS_DIR/claude-auth.env" "# The Anthropic API key that the API key proxy holds for claude-jailed
+# ('make claude-auth'): one line, ANTHROPIC_API_KEY=sk-ant-api03-..., no quotes.
+# podman reads this file on this machine when the proxy starts (--env-file);
+# the Claude jail never gets it. While a session runs, code in the jail can
+# still spend on this key through the proxy: give it a key of its own, from a
+# Claude Console workspace with a low spending limit.
+ANTHROPIC_API_KEY="
+}
+
 case "${1:-}" in
   project) cmd_project "${2:-}" ;;
   mcp)     cmd_mcp "${2:-}" ;;
   link)    cmd_link "${2:-}" ;;
-  *)       jail_die "usage: secrets.sh project DIR | mcp NAME | link DIR" ;;
+  auth)    cmd_auth ;;
+  *)       jail_die "usage: secrets.sh project DIR | mcp NAME | link DIR | auth" ;;
 esac

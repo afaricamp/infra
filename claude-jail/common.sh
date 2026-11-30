@@ -31,6 +31,11 @@ JAIL_CACHE="${JAIL_CACHE:-claude-cache}"
 JAIL_CACHE_IMAGE="${JAIL_CACHE_IMAGE:-claude-dep-cache}"
 # shellcheck disable=SC2034  # used by setup-caches.sh
 JAIL_CACHE_VOLUME="$JAIL_VOLUME_PREFIX-depcache"
+# The API key proxy of claude-jailed ('make claude-auth'), which holds your
+# Anthropic API key so the jail never has it. See "The API key proxy".
+JAIL_AUTH="${JAIL_AUTH:-claude-auth}"
+# shellcheck disable=SC2034  # used by setup-auth.sh
+JAIL_AUTH_IMAGE="${JAIL_AUTH_IMAGE:-claude-auth-proxy}"
 
 # Root of this repo, derived from where common.sh lives (claude-jail/..).
 JAIL_INFRA="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
@@ -1022,7 +1027,7 @@ jail_project_proxy() {
   # shellcheck disable=SC2034  # used by launch_claude_jailed.sh
   JAIL_PROXY="$name" JAIL_PROXY_NET="$net"
   printf 'Proxy: %s, for this allowlist: %s (make egress-log JAIL_PROXY=%s)\n' \
-    "$name" "${JAIL_ALLOWLIST:-$JAIL_AGENT\'s own}" "$name" >&2
+    "$name" "${JAIL_PROXY_FOR:-${JAIL_ALLOWLIST:-$JAIL_AGENT\'s own}}" "$name" >&2
 }
 
 # jail_prune_proxies: remove the per-project proxies that no running jail
@@ -1041,16 +1046,122 @@ jail_prune_proxies() {
     fi
   done < <(podman ps -a --filter "label=dev-infra.proxy-group=$JAIL_PROXY" --format '{{.Names}}' 2>/dev/null)
   # $JAIL_NET_INTERNAL-<hash> belongs to $JAIL_PROXY-<hash>. The dependency
-  # cache may be on it (claude-jailed connects it): it leaves the network
-  # first, since 'network rm -f' would remove the cache with it.
+  # cache and the API key proxy may be on it (claude-jailed connects them):
+  # they leave the network first, since 'network rm -f' would remove them
+  # with it.
   while IFS= read -r net; do
     [ -n "$net" ] || continue
     podman container exists "$JAIL_PROXY-${net##*-}" 2>/dev/null && continue
     podman network disconnect -f "$net" "$JAIL_CACHE" >/dev/null 2>&1 || true
+    podman network disconnect -f "$net" "$JAIL_AUTH" >/dev/null 2>&1 || true
     podman network rm "$net" >/dev/null 2>&1 ||
       echo "   kept the network $net: a container is still on it ('podman network inspect $net')"
   done < <(podman network ls --filter "label=dev-infra.proxy-group=$JAIL_PROXY" --format '{{.Name}}' 2>/dev/null)
   echo ">> Per-project proxies: $removed removed, $kept still in use."
+}
+
+# --- The API key proxy (claude-jailed) ---
+# 'make claude-auth' (setup-auth.sh) starts $JAIL_AUTH: nginx holding an
+# Anthropic API key, which it adds to Claude's requests on their way to
+# api.anthropic.com, and only to POST /v1/messages and count_tokens
+# (auth-nginx.conf; the reasons in docs/claude-token-isolation.md). While
+# it exists, every jailed Claude uses it:
+#   - Claude gets ANTHROPIC_BASE_URL=http://$JAIL_AUTH:8080 and a
+#     placeholder token, never the key, and runs with non-essential traffic
+#     off, so that address is the only place it calls.
+#   - Its proxy no longer lets Anthropic through: the jail's allowlist is the
+#     project's alone (nothing, without one). With Anthropic on it, code in
+#     the jail could still reach api.anthropic.com with a key of its own and
+#     upload your files to that account. It is a per-allowlist proxy, named
+#     apart from the others ('auth' goes into its hash), so no other agent's
+#     jail shares its network; claude-auth joins that network on the first
+#     launch there.
+#   - It refuses to start while Claude's home volume holds a login, which
+#     the jail could read.
+# A claude-auth that exists but is stopped stops the launch. 'make
+# claude-auth-down' goes back to Claude's own login. claude-jail does not use
+# it: that jail has a route to everything, and no key at all while
+# claude-auth exists.
+
+# jail_auth_on: true when this launch uses $JAIL_AUTH: it is Claude's, and
+# $JAIL_AUTH exists. Stops when it exists but is not running.
+jail_auth_on() {
+  [ "$JAIL_AGENT" = claude ] || return 1
+  podman container exists "$JAIL_AUTH" 2>/dev/null || return 1
+  [ "$(podman container inspect -f '{{.State.Running}}' "$JAIL_AUTH" 2>/dev/null)" = true ] ||
+    jail_die "the API key proxy '$JAIL_AUTH' is not running (stopped after a reboot?)." \
+      "Start it with 'podman start $JAIL_AUTH' (or 'make claude-auth')," \
+      "or remove it with 'make claude-auth-down' to use Claude's own login again."
+}
+
+# jail_auth_login: whether Claude's home volume holds a login
+# (.credentials.json, where Claude keeps it on Linux): 0 yes, 1 no (or no
+# volume yet), 2 it could not be looked for (JAIL_AUTH_LOOK_STATUS says
+# podman's exit status). Looked for from a throwaway container, as in
+# jail_check_volumes.
+jail_auth_login() {
+  local status=0
+  podman volume inspect "${JAIL_VOLUMES[0]}" >/dev/null 2>&1 || return 1
+  podman run --rm --userns keep-id:uid=1000,gid=1000 --cap-drop ALL \
+    --security-opt no-new-privileges --network none --entrypoint test \
+    -v "${JAIL_VOLUMES[0]}:/check:ro" "$JAIL_IMAGE" ! -e /check/.credentials.json >/dev/null 2>&1 || status=$?
+  case "$status" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) JAIL_AUTH_LOOK_STATUS="$status"; return 2 ;;
+  esac
+}
+
+# jail_auth_login_check: stop when Claude's home volume holds a login.
+jail_auth_login_check() {
+  local status=0
+  jail_auth_login || status=$?
+  case "$status" in
+    0) jail_die "the volume ${JAIL_VOLUMES[0]} holds a Claude login, and $JAIL_AUTH holds your API key." \
+         "The jail could read that login. Log out first with: claude-jail auth logout" \
+         "(or remove $JAIL_AUTH with 'make claude-auth-down' to use the login instead)." ;;
+    2) jail_die "could not look for a Claude login in the volume ${JAIL_VOLUMES[0]} (podman exit status $JAIL_AUTH_LOOK_STATUS)." ;;
+  esac
+}
+
+# jail_auth_allowlist: the allowlist of a jail that uses $JAIL_AUTH: the
+# project's entries without the strict allowlist, through a proxy of its own
+# even when that leaves nothing.
+jail_auth_allowlist() {
+  jail_allowlist_build "" always
+  JAIL_ALLOWLIST_HASH="$(printf 'auth\n%s\n' "$JAIL_ALLOWLIST_FILTER" | jail_sha256 | cut -c1-12)"
+  JAIL_PROXY_FOR="${JAIL_ALLOWLIST:-none}; Anthropic only through $JAIL_AUTH"
+}
+
+# jail_auth_flags: JAIL_AUTH_FLAGS, what the jail needs to use $JAIL_AUTH
+# (its address on JAIL_PROXY_NET, where it is connected on the first launch,
+# and Claude's settings), and JAIL_AUTH_SETTINGS, a --settings= argument for
+# claude. Run once the jail's proxy network is known.
+jail_auth_flags() {
+  local ip
+  ip="$(jail_ip_on "$JAIL_PROXY_NET" "$JAIL_AUTH")"
+  if [ -z "$ip" ]; then
+    # (It fails when another launch connected it a moment ago: read again.)
+    podman network connect "$JAIL_PROXY_NET" "$JAIL_AUTH" >/dev/null 2>&1 || true
+    ip="$(jail_ip_on "$JAIL_PROXY_NET" "$JAIL_AUTH")"
+  fi
+  [ -n "$ip" ] || jail_die "could not put $JAIL_AUTH on the network $JAIL_PROXY_NET." \
+    "Try 'podman network connect $JAIL_PROXY_NET $JAIL_AUTH' to see why."
+  # shellcheck disable=SC2034  # used by launch_claude_jailed.sh
+  JAIL_AUTH_FLAGS=(
+    --add-host "$JAIL_AUTH:$ip"
+    -e ANTHROPIC_BASE_URL="http://$JAIL_AUTH:8080"
+    # Claude does not start without a credential; claude-auth drops this one.
+    -e ANTHROPIC_AUTH_TOKEN=held-by-claude-auth
+    # Telemetry, feature flags and the like go to api.anthropic.com, which
+    # the jail's proxy no longer lets through.
+    -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+  )
+  # WebFetch asks api.anthropic.com about each host itself, not through the
+  # base URL: without this it could fetch nothing.
+  # shellcheck disable=SC2034  # used by launch_claude_jailed.sh
+  JAIL_AUTH_SETTINGS='--settings={"skipWebFetchPreflight":true}'
+  printf 'API key: held by %s (make claude-auth); the jail has a placeholder.\n' "$JAIL_AUTH" >&2
 }
 
 # --- MCP servers (claude-jailed) ---
@@ -1137,6 +1248,9 @@ jail_mcp_flags() {
 #   $JAIL_SECRETS_DIR/projects/<project>.env  the dev container of a project
 #                                             (<project> as for its profile)
 #   $JAIL_SECRETS_DIR/mcp/<name>.env          an MCP server (mcp-servers.sh)
+#   $JAIL_SECRETS_DIR/claude-auth.env         the API key proxy, which holds
+#                                             your Anthropic API key
+#                                             (setup-auth.sh)
 # 'make secrets PROJECT=<path>' or 'make secrets MCP=<name>' (secrets.sh)
 # writes one, mode 600 in a folder only you can open. podman reads it on this
 # machine when the container starts (--env-file; on macOS the podman client

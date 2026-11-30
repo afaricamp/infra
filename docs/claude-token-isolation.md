@@ -1,6 +1,6 @@
 # Keeping Claude's credential out of the jail
 
-A study, not a feature: nothing here is implemented yet. It compares ways to keep the credential Claude Code uses out of the jail, and says which one is worth building and what it would cost. Tested on 2026-11-27 with Claude Code 2.1.332 (Linux, arm64) in a podman machine on macOS.
+A study of the ways to keep the credential Claude Code uses out of the jail: which one is worth building and what it costs. Option 2 is now built, as `make claude-auth` (see the README, "API key outside the jail"); [What was built](#what-was-built) says where it differs from the plan below. Tested on 2026-11-27 with Claude Code 2.1.332 (Linux, arm64) in a podman machine on macOS.
 
 ## The problem
 
@@ -65,6 +65,19 @@ Build option 2 for API keys, as an opt-in like the cache:
 - **What it costs to build.** About the size of the dependency cache: one Containerfile and nginx config, an entrypoint, a make target, launcher wiring and joining networks like the cache does, a `doctor` line, and tests. The integration test can use a fake key: a `401 invalid x-api-key` from Anthropic proves the injection, as in this study. No new third-party image.
 
 Still to check when building it: an interactive session, not only `-p` (whether it calls `count_tokens`, `/v1/models` or anything else the proxy would refuse), and a real key end to end.
+
+## What was built
+
+`make claude-auth` (setup-auth.sh, Containerfile.auth, auth-nginx.conf), checked on 2026-11-30 with Claude Code 2.1.332 and a fake key:
+
+- **An interactive session** sends the same single request as `-p`: `POST /v1/messages?beta=true`, with `Authorization: Bearer` and the placeholder. No approval prompt for `ANTHROPIC_AUTH_TOKEN`, no `count_tokens`, no `/v1/models`, and no host asked of the proxy. On Anthropic's `401` it shows "Not logged in". The `anthropic-beta` list it sent has no `mcp-client`, so the proxy refuses that beta: the MCP connector would have Anthropic's servers connect to any server a request names. The docs list one more call to the base URL, a `HEAD /api/hello` warm-up probe; the proxy answers it itself.
+- **No Anthropic host on the jail's proxy.** A jail that uses `claude-auth` always goes through a per-allowlist proxy with only the project's own allowlist, on a network of its own that `claude-auth` joins. So `claude-auth` is not on `jail-internal`, where the main proxy lets Anthropic through. Its hash includes a marker, so another agent with the same allowlist never shares that network.
+- **`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` left out.** Set during a first interactive launch, it turns off the marketplace's registration for good, in the volume. The jail's proxy refuses that download anyway.
+- **`skipWebFetchPreflight`** goes in with `--settings={"skipWebFetchPreflight":true}`, ahead of the user's arguments.
+- **The login check** runs `test ! -e .credentials.json` on the `claude-home` volume from a throwaway container before every launch; `claude auth logout` (`claude-jail auth logout`) removes it.
+- **The key file** refuses a subscription token (`sk-ant-oat...`), and the entry point refuses a key with characters an API key does not have, since it goes into nginx's config.
+
+Not checked: a real key end to end. Anthropic's `invalid x-api-key` for the fake key shows the injected key reached it; a real one should work from there.
 
 ## Sources
 

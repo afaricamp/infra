@@ -175,6 +175,24 @@ $REPO"
   has_fix "$output" "podman start claude-cache"
 }
 
+@test "doctor: the API key proxy is optional; a stopped one is a warning, since claude-jailed refuses to start" {
+  install_aliases
+  export STUB_PROXY_RUNNING=true
+  doctor
+  [ "$status" -eq 0 ]
+  contains "$output" "ok    no API key proxy (optional: make claude-auth"
+
+  export STUB_AUTH_RUNNING=true
+  doctor
+  contains "$output" "ok    API key proxy claude-auth running"
+
+  export STUB_AUTH_RUNNING=false JAIL_AUTH=a1
+  doctor
+  [ "$status" -eq 0 ]
+  contains "$output" "WARN  API key proxy a1 is stopped (after a reboot): claude-jailed will refuse to start"
+  has_fix "$output" "podman start a1"
+}
+
 @test "doctor: Linux checks cgroups and the network backend instead of the machine" {
   export STUB_CGROUPS=v1 STUB_NET_BACKEND=cni
   OS_UNDER_TEST=Linux doctor

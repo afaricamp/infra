@@ -1,0 +1,12 @@
+# API key proxy for the jailed Claude: nginx from Ubuntu, configured in
+# auth-nginx.conf, holding your Anthropic API key outside the jail. Built
+# locally, like the proxy and the cache, so we do not depend on third-party
+# images. Use 'make claude-auth'.
+FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+RUN apt-get update && apt-get install -y --no-install-recommends nginx ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY auth-nginx.conf /etc/nginx/claude-auth.conf
+COPY auth-entrypoint.sh /usr/local/bin/auth-entrypoint
+USER 1000:1000
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/auth-entrypoint"]
