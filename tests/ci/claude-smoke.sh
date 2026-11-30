@@ -12,7 +12,8 @@
 # on macOS set SMOKE_TMPDIR to a directory the podman machine shares (it holds
 # the throwaway project the launcher mounts).
 # It builds and removes its own image and volumes (claude-jail:smoke,
-# claudesmoke-*), so your real ones are never touched.
+# claudesmoke-*), and keeps the launcher's snapshot and profiles in its own
+# temporary directory, so your real ones are never touched.
 # =============================================================================
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)"
@@ -22,6 +23,7 @@ IMAGE=localhost/claude-jail:smoke
 export JAIL_IMAGE="$IMAGE" JAIL_VOLUME_PREFIX=claudesmoke JAIL_PERSONAL_SKILLS_DIR=
 
 tmp="$(mktemp -d "${SMOKE_TMPDIR:-${TMPDIR:-/tmp}}/claudesmoke.XXXXXX")"
+export JAIL_PROFILES_DIR="$tmp/profiles" JAIL_SNAPSHOTS_DIR="$tmp/snapshots"
 cleanup() {
   rm -rf -- "$tmp"
   podman volume rm -f claudesmoke-home claudesmoke-gopath claudesmoke-gocache >/dev/null 2>&1 || true

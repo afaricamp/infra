@@ -5,8 +5,9 @@
 # A branch with an open PR runs once, through pull_request; a push to
 # another branch without a PR runs nothing (open a PR or use
 # workflow_dispatch).
-# Also weekly, so drift in the floating base image tags (golang, node, php,
-# ubuntu) or in the runner image shows up even when nothing was pushed.
+# Also weekly, so a change outside the repo that breaks a build shows up even
+# when nothing was pushed: the packages the images install (the base images
+# are pinned by digest, what apt-get fetches is not) or the runner image.
 # SELinux is not available on GitHub's Ubuntu runners: the SELinux tests skip
 # themselves here and only run on an enforcing host ('make test-integration').
 name: tests
