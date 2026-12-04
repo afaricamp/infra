@@ -264,6 +264,17 @@ skills_src() {
   tail -n +4 "$installed" | cmp - "$REPO/dev.sh"
 }
 
+@test "aliases: a ~ that the shell left as it is (zsh does) is your home in the installed file" {
+  run make_repo aliases DEV_PROJECTS='~/code'
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 3p "$HOME/.config/shell/dev.sh")" = ": \"\${DEV_PROJECTS:=$HOME/code}\"" ]
+  run make_repo aliases DEV_PROJECTS='~'
+  [ "$(sed -n 3p "$HOME/.config/shell/dev.sh")" = ": \"\${DEV_PROJECTS:=$HOME}\"" ]
+  # The other targets get it expanded too.
+  run make_repo -n doctor DEV_PROJECTS='~/code'
+  contains "$output" "DEV_PROJECTS=\"$HOME/code\""
+}
+
 @test "aliases: hooks into ~/.bashrc exactly once for bash" {
   make_repo aliases
   make_repo aliases
@@ -297,6 +308,18 @@ skills_src() {
   echo "# local edit" >> "$HOME/.config/shell/dev.sh"
   run make_repo verify
   contains "$output" "STALE"
+}
+
+@test "verify: DNS on the internal network: a leak, none, or not checked when the test container could not run" {
+  export STUB_NETWORKS="jail-internal"
+  STUB_RUN_EXIT=0 run make_repo verify
+  contains "$output" "DNS on jail-internal: LEAKS"
+  STUB_RUN_EXIT=2 run make_repo verify
+  contains "$output" "DNS on jail-internal: external names do not resolve (OK)"
+  # 125: podman could not start it. That used to read as OK.
+  STUB_RUN_EXIT=125 run make_repo verify
+  contains "$output" "DNS on jail-internal: NOT CHECKED (the test container exited with 125"
+  not grep -q 'do not resolve (OK)' <<<"$output"
 }
 
 # --- fix-volumes ----------------------------------------------------------------------

@@ -8,7 +8,7 @@ Each folder here is one MCP server. `make mcp-up NAME=<folder>` builds its image
 
 ## Adding one
 
-A folder named like the server (lowercase letters, digits and `-`, up to 32 characters: it ends up in container names and in Claude's tool names, `mcp__<name>__<tool>`) with two files:
+A folder named like the server (lowercase letters, digits and `-`, up to 32 characters: it ends up in container names and in Claude's tool names, `mcp__<name>__<tool>`; not ending in `-out`, the suffix of a server's outbound network) with two files:
 
 - **`Containerfile`.** Its image serves MCP over HTTP (streamable HTTP) on all addresses of the container. The base image goes in fully qualified and pinned by digest, like every image in this repo (`tests/static/policy.sh` checks it, and `make bump-images` updates it). The container runs as UID 1000 with a read-only root file system, `HOME=/tmp` and a 64 MB tmpfs on `/tmp`, so the server must not need to write anywhere else.
 - **`mcp.conf`.** Parsed like a project profile: `key = value`, `#` comments, no quotes, `$` or backslashes.

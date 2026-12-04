@@ -86,7 +86,7 @@ make doctor            # if anything looks wrong: every problem with the command
 
 `make all` needs no sudo. The only step that uses sudo is `podman-setup` on Linux (the systemd linger). `make aliases` hooks `dev.sh` into the rc file of your login shell (`~/.zshrc` for zsh, `~/.bashrc` otherwise; `SHELL_RC=<file>` to choose); `dev.sh` works in bash and zsh.
 
-The repo can live anywhere: `make aliases` writes its path into the installed `~/.config/shell/dev.sh`. Projects go in `~/dev/projects` unless you pick another directory with `make aliases DEV_PROJECTS=<dir>`; the Claude launchers refuse to start anywhere else.
+The repo can live anywhere: `make aliases` writes its path into the installed `~/.config/shell/dev.sh`. Projects go in `~/dev/projects` unless you pick another directory with `make aliases DEV_PROJECTS=<dir>` (a leading `~/` is your home, also from zsh, which leaves it as it is); the Claude launchers refuse to start anywhere else.
 
 ## Makefile targets
 
@@ -280,7 +280,7 @@ While `claude-auth` exists, every `claude-jailed`:
 - runs behind a proxy that no longer lets Anthropic through. Its allowlist is the project's own (`allowlist` in its profile), or nothing at all. With `api.anthropic.com` open, code in the jail could still use a key it brought along and upload your files to that account. `claude-auth` joins that proxy's network on the first launch there, as the cache does.
 - refuses to start while `claude-home` still holds a login, since the jail could read it. Log out first: `claude-jail auth logout`.
 
-`claude-auth` forwards `POST /v1/messages` and `POST /v1/messages/count_tokens` and nothing else. The Files API, batches, the model list and every other path get a 403, and so does a request for the MCP connector (`anthropic-beta: mcp-client-...`), which would have Anthropic's servers connect to whatever server the request names. It drops the jail's `Authorization` header, streams answers without holding them back, and checks Anthropic's certificate. `podman logs claude-auth` lists every request, never a header.
+`claude-auth` forwards `POST /v1/messages` and `POST /v1/messages/count_tokens` and nothing else, and sends them on as those exact paths, whatever way the request wrote them. The Files API, batches, the model list and every other path get a 403, and so does a request for the MCP connector (`anthropic-beta: mcp-client-...`), which would have Anthropic's servers connect to whatever server the request names. It drops the jail's `Authorization` header, streams answers without holding them back, and checks Anthropic's certificate. `podman logs claude-auth` lists every request, never a header.
 
 - **The key file.** `~/.config/dev-infra/secrets/claude-auth.env`, mode 600, outside every project, with one line: `ANTHROPIC_API_KEY=sk-ant-api03-...`. podman reads it on your machine when the container starts (`--env-file`; on macOS the podman machine never sees the folder), and the proxy writes the key into its config on a tmpfs. `make claude-auth` refuses a file others can read, one inside `$DEV_PROJECTS`, and the token of a Claude subscription (`sk-ant-oat...`).
 - **API keys only.** A Pro or Max login cannot go through it: Anthropic's terms do not let a third party hold or relay Claude.ai credentials. With a subscription, keep the login in the volume.

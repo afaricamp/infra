@@ -102,6 +102,16 @@ if [ "$(grep -c 'proxy_pass ' "$AUTH_CONF")" = 2 ] &&
   paths_ok=yes
 fi
 check "$AUTH_CONF forwards POST /v1/messages and count_tokens only, and refuses the rest" [ "$paths_ok" = yes ]
+# And it sends those two paths upstream as written in it: a location
+# matches the decoded, normalised path, and the path as the jail sent it
+# ('/v1/files/..%2fmessages') would otherwise go on to Anthropic.
+fixed_ok=no
+# shellcheck disable=SC2016  # nginx variables, matched as written
+if grep -qxF '      proxy_pass https://$upstream/v1/messages$is_args$args;' "$AUTH_CONF" &&
+   grep -qxF '      proxy_pass https://$upstream/v1/messages/count_tokens$is_args$args;' "$AUTH_CONF"; then
+  fixed_ok=yes
+fi
+check "$AUTH_CONF passes a fixed path upstream, never the one the jail sent" [ "$fixed_ok" = yes ]
 
 # The jail runs the tests against what the dev containers installed, so its
 # toolchains match theirs: the php variant uses the php dev container's PHP
@@ -151,10 +161,10 @@ done
 for d in mcp/*/; do
   n="$(basename "$d")"
   def_ok=no
-  if [[ $n =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] && [ -f "$d/Containerfile" ] && [ -f "$d/mcp.conf" ]; then
+  if [[ $n =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] && [[ $n != *-out ]] && [ -f "$d/Containerfile" ] && [ -f "$d/mcp.conf" ]; then
     def_ok=yes
   fi
-  check "mcp/$n: a usable name, a Containerfile and an mcp.conf" [ "$def_ok" = yes ]
+  check "mcp/$n: a usable name (not ending in -out), a Containerfile and an mcp.conf" [ "$def_ok" = yes ]
   if [ -f "$d/package.json" ]; then
     npm_ok=no
     if [ -f "$d/package-lock.json" ] && grep -qE 'npm ci .*--ignore-scripts' "$d/Containerfile"; then

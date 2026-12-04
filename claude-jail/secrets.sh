@@ -128,8 +128,8 @@ cmd_link() {
 
 cmd_mcp() {
   local name="$1" file
-  [[ $name =~ $JAIL_MCP_NAME_RE ]] ||
-    jail_die "'$name' is not an MCP server name: lowercase letters, digits and '-'."
+  jail_mcp_name "$name" ||
+    jail_die "'$name' is not an MCP server name: $JAIL_MCP_NAME_RULE."
   file="$JAIL_SECRETS_DIR/mcp/$name.env"
   secrets_file "$file" "# Secrets of the MCP server $name: one NAME=value per line.
 # 'make mcp-up NAME=$name' passes them to its container as environment
