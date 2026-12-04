@@ -14,6 +14,8 @@ export JAIL_NET_INTERNAL="claudetest-internal"
 export JAIL_NET_EGRESS="claudetest-egress"
 export JAIL_CACHE="claudetest-cache"
 export JAIL_CACHE_IMAGE="localhost/claudetest-dep-cache:latest"
+export JAIL_AUTH="claudetest-auth"
+export JAIL_AUTH_IMAGE="localhost/claudetest-auth-proxy:latest"
 export JAIL_MCP_PREFIX="claudetest-mcp"
 TEST_VOLUMES=(claudetest-home claudetest-gopath claudetest-gocache)
 # Your own personal-skills/ folder is never mounted into a test jail; the

@@ -47,6 +47,8 @@ JAIL_NET_EGRESS    ?= jail-egress
 JAIL_CACHE         ?= claude-cache
 JAIL_CACHE_IMAGE   ?= claude-dep-cache
 JAIL_CACHE_VOLUME  := $(JAIL_VOLUME_PREFIX)-depcache
+JAIL_AUTH          ?= claude-auth
+JAIL_AUTH_IMAGE    ?= claude-auth-proxy
 JAIL_PERSONAL_SKILLS_DIR ?= $(CURDIR)/personal-skills
 JAIL_MCP_PREFIX    ?= claude-mcp
 JAIL_MCP_DIR       ?= $(CURDIR)/mcp
@@ -94,13 +96,14 @@ SCRIPTS        := dev.sh doctor.sh bump-images.sh claude-jail/common.sh claude-j
                   claude-jail/secrets.sh claude-jail/snapshot.sh \
                   claude-jail/egress-hardening/setup-egress.sh claude-jail/egress-hardening/egress-log.sh \
                   claude-jail/egress-hardening/setup-caches.sh claude-jail/egress-hardening/cache-entrypoint.sh \
+                  claude-jail/egress-hardening/setup-auth.sh claude-jail/egress-hardening/auth-entrypoint.sh \
                   claude-jail/egress-hardening/prune-proxies.sh claude-jail/egress-hardening/mcp-servers.sh \
                   claude-jail/egress-hardening/launch_claude_jailed.sh \
                   tests/static/policy.sh tests/ci/setup-rootless-podman.sh \
                   tests/unit/stubs/podman \
                   tests/integration/fixtures/claude-stub
 CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy \
-                  claude-jail/egress-hardening/Containerfile.cache \
+                  claude-jail/egress-hardening/Containerfile.cache claude-jail/egress-hardening/Containerfile.auth \
                   $(wildcard devcontainers/*/Containerfile) $(wildcard mcp/*/Containerfile) \
                   $(wildcard agents/*/Containerfile) $(wildcard tests/integration/fixtures/agents/*/Containerfile) \
                   $(wildcard tests/integration/fixtures/mcp/*/Containerfile)
@@ -116,7 +119,7 @@ CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Contain
 .PHONY: help all install check-deps podman-setup download-claude \
         force-download-claude update-claude \
         build build-claude build-go build-php build-react build-vue egress egress-dev egress-log \
-        caches caches-down egress-prune mcp-up mcp-down mcp-list \
+        caches caches-down claude-auth claude-auth-down egress-prune mcp-up mcp-down mcp-list \
         aliases devcontainer ai-sessions profile secrets snapshots restore-snapshot build-agent agent-env personal-skills fix-volumes verify doctor bump-images lint clean-images \
         test test-static test-unit test-integration test-all
 
@@ -287,9 +290,11 @@ egress-log: ## What the egress proxy allowed and denied, per domain (SINCE=1h, F
 
 # Projects with an allowlist in their profile get a proxy of their own
 # (claude-proxy-<hash>) on a network of its own, which stay up for the next
-# launch. JAIL_CACHE: the cache leaves those networks before they go.
+# launch. JAIL_CACHE, JAIL_AUTH: the cache and the API key proxy leave those
+# networks before they go.
 egress-prune: ## Remove the per-project proxies that no running claude-jailed uses
-	@JAIL_PROXY="$(JAIL_PROXY)" JAIL_CACHE="$(JAIL_CACHE)" "$(CLAUDE_JAIL)/egress-hardening/prune-proxies.sh"
+	@JAIL_PROXY="$(JAIL_PROXY)" JAIL_CACHE="$(JAIL_CACHE)" JAIL_AUTH="$(JAIL_AUTH)" \
+	 "$(CLAUDE_JAIL)/egress-hardening/prune-proxies.sh"
 
 # MCP servers for claude-jailed, one container each, defined in mcp/<name>/
 # (see mcp/README.md). NAME goes through shquote: it is checked by the script
@@ -322,6 +327,24 @@ caches-down: ## Stop and remove the dependency cache (its downloads stay in thei
 	   echo "OK: $(JAIL_CACHE) removed. Its downloads stay in the volume $(JAIL_CACHE_VOLUME) ('podman volume rm $(JAIL_CACHE_VOLUME)' deletes them)."; \
 	 else \
 	   echo "OK: there is no $(JAIL_CACHE): nothing to stop."; \
+	 fi
+
+# Your Anthropic API key, held by a proxy outside the jail: claude-jailed
+# reaches Anthropic through it and never has the key (see README, "API key
+# outside the jail"). The key stays in $(JAIL_SECRETS_DIR)/claude-auth.env.
+claude-auth: ## Hold your Anthropic API key in a proxy for claude-jailed, out of the jail; needs 'make egress' first
+	JAIL_AUTH="$(JAIL_AUTH)" JAIL_AUTH_IMAGE="$(JAIL_AUTH_IMAGE)" JAIL_NET_EGRESS="$(JAIL_NET_EGRESS)" \
+	JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" JAIL_IMAGE="$(JAIL_IMAGE)" JAIL_VOLUME_PREFIX="$(JAIL_VOLUME_PREFIX)" \
+	DEV_PROJECTS="$(DEV_PROJECTS)" \
+	  "$(CLAUDE_JAIL)/egress-hardening/setup-auth.sh"
+
+claude-auth-down: ## Remove the API key proxy: claude-jailed goes back to Claude's own login (the key file stays)
+	@if podman container exists $(JAIL_AUTH) 2>/dev/null; then \
+	   podman rm -f $(JAIL_AUTH) >/dev/null && \
+	   echo "OK: $(JAIL_AUTH) removed. claude-jailed uses Claude's own login again (log in with claude-jailed)."; \
+	   echo "    Your key stays in $(JAIL_SECRETS_DIR)/claude-auth.env: delete it if you no longer want it there."; \
+	 else \
+	   echo "OK: there is no $(JAIL_AUTH): nothing to stop."; \
 	 fi
 
 # The installed copy starts with a 3-line header that pins this checkout and
@@ -467,7 +490,7 @@ fix-volumes: ## Repair ownership and SELinux labels of the Claude jail volumes
 
 verify: ## Sanity checks for the environment
 	@echo "== Claude binary =="; CLAUDE_BIN_DIR="$(CLAUDE_JAIL)" "$(CURDIR)/claude-jail/check-claude-bin.sh" --report
-	@echo "== Images =="; podman images --format '  {{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E 'claude-jail|devcontainer|$(JAIL_PROXY_IMAGE)|$(JAIL_CACHE_IMAGE)' || echo "  none"
+	@echo "== Images =="; podman images --format '  {{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E 'claude-jail|devcontainer|$(JAIL_PROXY_IMAGE)|$(JAIL_CACHE_IMAGE)|$(JAIL_AUTH_IMAGE)' || echo "  none"
 ifeq ($(OS),Darwin)
 	@echo "== Podman machine =="; podman machine inspect --format '  {{.Name}}: {{.State}}, rootful={{.Rootful}}' 2>/dev/null || echo "  none (make podman-setup)"
 	@if podman machine ssh 'findmnt -n -o TARGET -T /Users' 2>/dev/null | grep -qx /Users; then \
@@ -499,6 +522,11 @@ endif
 	 else \
 	   echo "  dependency cache $(JAIL_CACHE): does not exist (optional: make caches)"; \
 	 fi
+	@if podman container exists $(JAIL_AUTH) 2>/dev/null; then \
+	   echo "  API key proxy $(JAIL_AUTH): $$(podman inspect -f '{{.State.Status}}' $(JAIL_AUTH))"; \
+	 else \
+	   echo "  API key proxy $(JAIL_AUTH): does not exist (optional: make claude-auth)"; \
+	 fi
 	@running="$$(podman ps --filter label=dev-infra.mcp.url --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"; \
 	 echo "  MCP servers running: $${running:-none} (optional: make mcp-list)"
 	@# A process on jail-internal should not be able to resolve outside names:
@@ -516,7 +544,7 @@ endif
 doctor: ## Check the whole setup and print the fix for every problem (changes nothing)
 	@DEV_PROJECTS="$(DEV_PROJECTS)" JAIL_IMAGE="$(JAIL_IMAGE)" JAIL_VOLUME_PREFIX="$(JAIL_VOLUME_PREFIX)" \
 	 JAIL_PROXY="$(JAIL_PROXY)" JAIL_NET_INTERNAL="$(JAIL_NET_INTERNAL)" JAIL_CACHE="$(JAIL_CACHE)" \
-	 JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" CLAUDE_BIN_DIR="$(CLAUDE_JAIL)" \
+	 JAIL_AUTH="$(JAIL_AUTH)" JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" CLAUDE_BIN_DIR="$(CLAUDE_JAIL)" \
 	 "$(CURDIR)/doctor.sh"
 
 # Every FROM, COPY --from and tool image above is 'name:tag@sha256:...'
@@ -558,7 +586,7 @@ test-integration: ## Level 3: real rootless podman (TESTS=<files> to pick, needs
 clean-images: ## Remove the built images (leaves volumes and data alone)
 	-@img="$(JAIL_IMAGE)"; tag=""; case "$${img##*/}" in *:*) tag=":$${img##*:}"; img="$${img%:*}";; esac; \
 	 for v in go node php; do podman image exists "$$img-$$v$$tag" && podman rmi "$$img-$$v$$tag"; done; true
-	-podman rmi $(JAIL_IMAGE) $(JAIL_PROXY_IMAGE) $(JAIL_CACHE_IMAGE) \
+	-podman rmi $(JAIL_IMAGE) $(JAIL_PROXY_IMAGE) $(JAIL_CACHE_IMAGE) $(JAIL_AUTH_IMAGE) \
 	  localhost/devcontainer-go:latest localhost/devcontainer-php:latest \
 	  localhost/devcontainer-react:latest localhost/devcontainer-vue:latest \
 	  $(foreach n,$(MCP_NAMES),localhost/$(JAIL_MCP_PREFIX)-$(n):latest) \

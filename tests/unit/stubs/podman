@@ -75,6 +75,15 @@
 #   cache is on $JAIL_NET_INTERNAL (default jail-internal) and on the
 #   networks it was connected to. STUB_NET_RM_FAIL=1 makes every 'network rm'
 #   fail, STUB_NET_RM_FAIL=<net> only that one.
+#   The API key proxy ($JAIL_AUTH, default claude-auth):
+#   STUB_AUTH_RUNNING     true or false: it exists, running or stopped.
+#                         Unset: it does not exist, until 'run -d' starts it.
+#   STUB_AUTH_DIES        set: the one 'run -d' starts stops at once
+#   STUB_AUTH_IP          its address on the networks it was connected to
+#                         (10.89.0.6; empty: connecting it does not work)
+#   The login check ('run ... --entrypoint test ...') logs its arguments to
+#   STUB_LOG.logincheck, not STUB_LOG.run, and exits with
+#   STUB_LOGIN_CHECK (default 0: no login; 1: a login; 125: podman failed).
 log="${STUB_LOG:-/dev/null}"
 printf '%s\n' "$*" >> "$log"
 last="${*: -1}"
@@ -115,6 +124,15 @@ asked_net() { sed -n 's/.*Networks "\([^"]*\)".*/\1/p' <<<"$*"; }
 cache_on() {
   [ "$1" = "${JAIL_NET_INTERNAL:-jail-internal}" ] || listed "$1 ${JAIL_CACHE:-claude-cache}" connected
 }
+auth_name() { [ "$1" = "${JAIL_AUTH:-claude-auth}" ]; }
+auth_exists() {
+  case "$(last_event "$1")" in removed) return 1 ;; ?*) return 0 ;; esac
+  [ -n "${STUB_AUTH_RUNNING:-}" ]
+}
+auth_running() {
+  case "$(last_event "$1")" in started) [ -z "${STUB_AUTH_DIES:-}" ]; return ;; ?*) return 1 ;; esac
+  [ "${STUB_AUTH_RUNNING:-}" = true ]
+}
 
 case "$1 ${2:-}" in
   "volume inspect")
@@ -145,6 +163,16 @@ case "$1 ${2:-}" in
         *dev-infra.mcp.url*) echo "${STUB_MCP_URL-http://$last:8080/mcp}" ;;
         *State.Status*) if mcp_running "$last"; then echo running; else echo exited; fi ;;
         *) if mcp_running "$last"; then echo true; else echo false; fi ;;
+      esac
+      exit 0
+    fi
+    if auth_name "$last"; then
+      auth_exists "$last" || exit 125
+      case "$*" in
+        *IPAddress*)
+          if listed "$(asked_net "$*") $last" connected; then echo "${STUB_AUTH_IP-10.89.0.6}"; else echo; fi ;;
+        *State.Status*) if auth_running "$last"; then echo running; else echo exited; fi ;;
+        *) if auth_running "$last"; then echo true; else echo false; fi ;;
       esac
       exit 0
     fi
@@ -191,6 +219,7 @@ case "$1 ${2:-}" in
     if project_proxy "$last"; then pp_exists "$last"; exit; fi
     if mcp_server "$last"; then mcp_exists "$last"; exit; fi
     if [ "$last" = "${JAIL_CACHE:-claude-cache}" ]; then [ -n "${STUB_CACHE_RUNNING:-}" ]; exit; fi
+    if auth_name "$last"; then auth_exists "$last"; exit; fi
     [ -n "${STUB_PROXY_RUNNING:-}" ] ;;
   logs\ *)
     if [ -n "${STUB_LOGS_ERROR:-}" ]; then
@@ -273,6 +302,9 @@ case "$1 ${2:-}" in
         fi
         cat "$manifest"
         exit 0 ;;
+      *" --entrypoint test "*)
+        [ "$log" = /dev/null ] || printf '%s\n' "$@" > "$log.logincheck"
+        exit "${STUB_LOGIN_CHECK:-0}" ;;
       *" --entrypoint stat "*)
         [ "$log" = /dev/null ] || printf '%s\n' "$@" > "$log.check"
         if [ -n "${STUB_CHECK_FAIL:-}" ]; then

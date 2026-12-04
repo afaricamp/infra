@@ -10,7 +10,7 @@
 # Exit status 1 when there is at least one FAIL, 0 otherwise.
 # Run through 'make doctor', which passes the same names the Makefile uses
 # (DEV_PROJECTS, JAIL_IMAGE, JAIL_VOLUME_PREFIX, JAIL_PROXY, JAIL_NET_*,
-# JAIL_CACHE, JAIL_SECRETS_DIR).
+# JAIL_CACHE, JAIL_AUTH, JAIL_SECRETS_DIR).
 # DOCTOR_OS overrides 'uname -s' (for the tests).
 # =============================================================================
 set -uo pipefail
@@ -22,8 +22,9 @@ JAIL_IMAGE="${JAIL_IMAGE:-localhost/claude-jail:latest}"
 JAIL_PROXY="${JAIL_PROXY:-claude-proxy}"
 JAIL_NET_INTERNAL="${JAIL_NET_INTERNAL:-jail-internal}"
 JAIL_CACHE="${JAIL_CACHE:-claude-cache}"
+JAIL_AUTH="${JAIL_AUTH:-claude-auth}"
 JAIL_SECRETS_DIR="${JAIL_SECRETS_DIR:-$HOME/.config/dev-infra/secrets}"
-export DEV_PROJECTS JAIL_IMAGE JAIL_PROXY JAIL_NET_INTERNAL JAIL_CACHE
+export DEV_PROJECTS JAIL_IMAGE JAIL_PROXY JAIL_NET_INTERNAL JAIL_CACHE JAIL_AUTH
 
 fails=0
 warns=0
@@ -198,6 +199,14 @@ else
   else
     warn "dependency cache $JAIL_CACHE is stopped (after a reboot): go and npm downloads go to the proxy" \
       "podman start $JAIL_CACHE"
+  fi
+  if ! podman container exists "$JAIL_AUTH" 2>/dev/null; then
+    ok "no API key proxy (optional: make claude-auth keeps an API key out of the jail)"
+  elif [ "$(podman container inspect -f '{{.State.Running}}' "$JAIL_AUTH" 2>/dev/null)" = true ]; then
+    ok "API key proxy $JAIL_AUTH running: claude-jailed reaches Anthropic through it"
+  else
+    warn "API key proxy $JAIL_AUTH is stopped (after a reboot): claude-jailed will refuse to start" \
+      "podman start $JAIL_AUTH"
   fi
 fi
 
