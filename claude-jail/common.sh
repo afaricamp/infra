@@ -1384,6 +1384,15 @@ JAIL_MCP_PREFIX="${JAIL_MCP_PREFIX:-claude-mcp}"
 # Lowercase letters, digits and '-', up to 32: it goes into container,
 # network and image names, and into Claude's tool names (mcp__<name>__...).
 JAIL_MCP_NAME_RE='^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'
+JAIL_MCP_NAME_RULE="lowercase letters, digits and '-', not ending in -out"
+
+# jail_mcp_name NAME: NAME can name a server. Not one ending in '-out':
+# server x's outbound network is <net>-mcp-x-out, and a server named x-out
+# would have that as its own network, where the jails that list it would sit
+# next to x's proxy.
+jail_mcp_name() {
+  [[ $1 =~ $JAIL_MCP_NAME_RE ]] && [[ $1 != *-out ]]
+}
 
 # jail_mcp_list_check: JAIL_MCP_SERVERS checked, each one a server name, and
 # without repeats. Run by jail_settings, so both launchers refuse a bad one.
@@ -1392,9 +1401,9 @@ jail_mcp_list_check() {
   read -r -a names <<<"$JAIL_MCP_SERVERS"
   [ "${#names[@]}" -gt 0 ] || { JAIL_MCP_SERVERS=""; return 0; }
   for n in "${names[@]}"; do
-    [[ $n =~ $JAIL_MCP_NAME_RE ]] ||
+    jail_mcp_name "$n" ||
       jail_die "$JAIL_FROM: '$n' is not an MCP server name." \
-        "Names are those of the folders in $JAIL_MCP_DIR: lowercase letters, digits and '-'."
+        "Names are those of the folders in $JAIL_MCP_DIR: $JAIL_MCP_NAME_RULE."
     case " $list " in *" $n "*) continue ;; esac
     list="${list:+$list }$n"
   done

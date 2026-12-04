@@ -60,6 +60,9 @@ JAIL_AGENT_ENV_DIR ?= $(HOME)/.config/dev-infra/agents
 # Where your projects live: the only directories the Claude jail may be
 # launched from. Baked into the installed dev.sh by 'make aliases'.
 DEV_PROJECTS  ?= $(HOME)/dev/projects
+# zsh leaves the ~ of 'make aliases DEV_PROJECTS=~/code' as it is, and no
+# shell expands it later inside the quotes it is written in: done here.
+override DEV_PROJECTS := $(patsubst ~/%,$(HOME)/%,$(patsubst ~,$(HOME),$(DEV_PROJECTS)))
 
 # The MCP server definitions in mcp/ (one folder each), for clean-images.
 MCP_NAMES     := $(sort $(notdir $(patsubst %/,%,$(dir $(wildcard $(CURDIR)/mcp/*/mcp.conf)))))
@@ -558,12 +561,15 @@ endif
 	 echo "  MCP servers running: $${running:-none} (optional: make mcp-list)"
 	@# A process on jail-internal should not be able to resolve outside names:
 	@# if it can, DNS is an exfiltration channel the proxy never sees.
+	@# getent: 0 resolved, 2 not found. Anything else is the check itself
+	@# failing (125: podman could not start the container), not a pass.
 	@if podman network exists $(JAIL_NET_INTERNAL) 2>/dev/null && podman image exists $(JAIL_IMAGE) 2>/dev/null; then \
-	   if podman run --rm --network $(JAIL_NET_INTERNAL) --entrypoint getent $(JAIL_IMAGE) hosts example.com >/dev/null 2>&1; then \
-	     echo "  DNS on $(JAIL_NET_INTERNAL): LEAKS (external names resolve; see README)"; \
-	   else \
-	     echo "  DNS on $(JAIL_NET_INTERNAL): external names do not resolve (OK)"; \
-	   fi; \
+	   podman run --rm --network $(JAIL_NET_INTERNAL) --entrypoint getent $(JAIL_IMAGE) hosts example.com >/dev/null 2>&1; s=$$?; \
+	   case "$$s" in \
+	     0) echo "  DNS on $(JAIL_NET_INTERNAL): LEAKS (external names resolve; see README)" ;; \
+	     2) echo "  DNS on $(JAIL_NET_INTERNAL): external names do not resolve (OK)" ;; \
+	     *) echo "  DNS on $(JAIL_NET_INTERNAL): NOT CHECKED (the test container exited with $$s; run it by hand: podman run --rm --network $(JAIL_NET_INTERNAL) --entrypoint getent $(JAIL_IMAGE) hosts example.com)" ;; \
+	   esac; \
 	 fi
 
 # Read-only, like verify, but it checks more and prints the command that

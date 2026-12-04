@@ -46,8 +46,8 @@ mcp_available() {
 mcp_names() {
   [ -n "$1" ] || jail_die "which MCP server? Pass NAME=<name>." \
     "Available: $(mcp_available) (in $JAIL_MCP_DIR)."
-  [[ $1 =~ $JAIL_MCP_NAME_RE ]] ||
-    jail_die "'$1' is not an MCP server name: lowercase letters, digits and '-'." \
+  jail_mcp_name "$1" ||
+    jail_die "'$1' is not an MCP server name: $JAIL_MCP_NAME_RULE." \
       "Available: $(mcp_available) (in $JAIL_MCP_DIR)."
   NAME="$1"
   DIR="$JAIL_MCP_DIR/$NAME"
@@ -203,8 +203,8 @@ mcp_list() {
     d="${d%/}"
     n="${d##*/}"
     found=1
-    if ! [[ $n =~ $JAIL_MCP_NAME_RE ]]; then
-      printf '  %-20s %s\n' "$n" "(not a usable name: lowercase letters, digits and '-')"
+    if ! jail_mcp_name "$n"; then
+      printf '  %-20s %s\n' "$n" "(not a usable name: $JAIL_MCP_NAME_RULE)"
       continue
     fi
     server="$JAIL_MCP_PREFIX-$n"

@@ -97,7 +97,8 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
 @test "mcp: names are checked by both launchers before anything starts, and a repeat is dropped" {
   # A '*' is never expanded: with globbing it would become this file's name.
   touch "$PROJ/context7"
-  for bad in 'Context7' 'a_b' '-x' 'x-' '../x' 'a.b' '*'; do
+  # x-out: the outbound network of server x is <net>-mcp-x-out.
+  for bad in 'Context7' 'a_b' '-x' 'x-' '../x' 'a.b' '*' 'context7-out'; do
     echo "mcp = $bad" > "$PROFILE"
     launch
     [ "$status" -eq 1 ] || { echo "accepted: $bad" >&2; false; }
@@ -211,7 +212,8 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
   run make_repo mcp-up NAME='$(shell touch '"$BATS_TEST_TMPDIR"'/made)x'
   [ "$status" -ne 0 ]
   [ ! -e "$BATS_TEST_TMPDIR/made" ]
-  for bad in Bad a_b ../x -x 'x y'; do
+  define context7-out
+  for bad in Bad a_b ../x -x 'x y' context7-out; do
     run make_repo mcp-up NAME="$bad"
     [ "$status" -ne 0 ] || { echo "accepted: $bad" >&2; false; }
     contains "$output" "is not an MCP server name"
