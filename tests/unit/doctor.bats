@@ -18,7 +18,9 @@ setup() {
   if command -v sha256sum >/dev/null; then sum="$(sha256sum < "$CLAUDE_BIN_DIR/claude-bin" | cut -d' ' -f1)"
   else sum="$(shasum -a 256 < "$CLAUDE_BIN_DIR/claude-bin" | cut -d' ' -f1)"; fi
   printf 'version=2.1.332\nplatform=linux-x64\nsha256=%s\n' "$sum" > "$CLAUDE_BIN_DIR/claude-bin.info"
-  export STUB_MACHINE_MOUNTS="$DEV_PROJECTS
+  # The real paths, as 'make podman-setup' shares them: the launchers mount
+  # 'pwd -P' (on macOS the temp folders are under /var, a link to /private/var).
+  export STUB_MACHINE_MOUNTS="$(cd "$DEV_PROJECTS" && pwd -P)
 $REPO"
 }
 
@@ -78,6 +80,78 @@ has_fix() { grep -qF -- "fix: $2" <<<"$1" || { printf 'no fix: %s\nin: %s\n' "$2
   [ "$status" -eq 1 ]
   contains "$output" "there is no podman machine"
   has_fix "$output" "make podman-setup"
+}
+
+@test "doctor: a stopped machine ends the check there, instead of a list of fixes that do not apply" {
+  export STUB_MACHINE_STATE=stopped
+  doctor
+  [ "$status" -eq 1 ]
+  contains "$output" "Start the podman machine, then run make doctor again"
+  not grep -q '== Claude binary and image' <<<"$output"
+  not grep -q 'make build-claude' <<<"$output"
+}
+
+@test "doctor: when it cannot read what the VM shares, it says so, and never advises removing the machine" {
+  install_aliases
+  export STUB_MACHINE_MOUNTS=""
+  doctor
+  [ "$status" -eq 0 ]
+  contains "$output" "WARN  could not read which folders the VM shares"
+  not grep -q 'machine rm' <<<"$output"
+}
+
+@test "doctor: a projects folder reached through a symlink is checked by the real path the launchers mount" {
+  install_aliases
+  local real="$BATS_TEST_TMPDIR/real-projects"
+  mkdir -p "$real"
+  export DEV_PROJECTS="$BATS_TEST_TMPDIR/projects-link"
+  ln -s "$real" "$DEV_PROJECTS"
+  # Shared under the link's name only: podman could not mount the real path.
+  export STUB_MACHINE_MOUNTS="$DEV_PROJECTS
+$REPO"
+  doctor
+  [ "$status" -eq 1 ]
+  contains "$output" "FAIL  the VM does not share $DEV_PROJECTS (really $(cd "$real" && pwd -P))"
+  contains "$output" "which deletes its images and volumes, Claude's login included"
+
+  export STUB_MACHINE_MOUNTS="$(cd "$real" && pwd -P)
+$REPO"
+  doctor
+  [ "$status" -eq 0 ]
+}
+
+@test "doctor: aliases installed from another checkout are a warning" {
+  mkdir -p "$HOME/.config/shell"
+  { printf '# header\n: "${DEV_INFRA:=%s}"\n: "${DEV_PROJECTS:=%s}"\n' "$BATS_TEST_TMPDIR/old-checkout" "$DEV_PROJECTS"
+    cat "$REPO/dev.sh"; } > "$HOME/.config/shell/dev.sh"
+  doctor
+  contains "$output" "WARN  the installed aliases run the launchers of another checkout ($BATS_TEST_TMPDIR/old-checkout)"
+  has_fix "$output" "make aliases (from $REPO), then open a new terminal"
+
+  { printf '# header\n: "${DEV_INFRA:=%s}"\n: "${DEV_PROJECTS:=%s}"\n' "$REPO" "$DEV_PROJECTS"
+    cat "$REPO/dev.sh"; } > "$HOME/.config/shell/dev.sh"
+  doctor
+  contains "$output" "ok    aliases installed and up to date"
+}
+
+@test "doctor: a volume check that cannot start its container is not sent to fix-volumes" {
+  install_aliases
+  export STUB_VOLUMES="claude-home" STUB_CHECK_FAIL=1
+  doctor
+  [ "$status" -eq 1 ]
+  contains "$output" "the volume check could not run"
+  has_fix "$output" "podman run --rm --entrypoint true localhost/claude-jail:latest"
+  not has_fix "$output" "make fix-volumes" 2>/dev/null
+}
+
+@test "doctor: a missing projects folder does not make every secrets folder 'inside DEV_PROJECTS'" {
+  install_aliases
+  export JAIL_SECRETS_DIR="$BATS_TEST_TMPDIR/secrets"
+  mkdir -p "$JAIL_SECRETS_DIR"
+  chmod 700 "$JAIL_SECRETS_DIR"
+  rmdir "$DEV_PROJECTS"
+  doctor
+  not grep -q 'is inside DEV_PROJECTS' <<<"$output"
 }
 
 @test "doctor: low memory and a rootful machine are warnings with the podman machine set command" {

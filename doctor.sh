@@ -68,33 +68,50 @@ if [ "$OS" = Darwin ]; then
     '') fail "there is no podman machine" "make podman-setup" ;;
     *) fail "the podman machine is $state" "podman machine start" ;;
   esac
-  if [ "$state" = running ]; then
-    if [ "$(podman machine inspect --format '{{.Rootful}}' 2>/dev/null)" = false ]; then ok "rootless"
-    else
-      warn "the machine runs rootful: a container escape would be root in the VM" \
-        "podman machine stop && podman machine set --rootful=false && podman machine start"
-    fi
-    mem="$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null)"
-    if [ "${mem:-0}" -ge 8192 ] 2>/dev/null; then ok "$mem MiB of memory"
-    else
-      warn "${mem:-unknown} MiB of memory: an IDE backend or two plus the jail need 8 GB or more" \
-        "podman machine stop && podman machine set --memory 8192 && podman machine start"
-    fi
-    mounts="$(podman machine ssh 'findmnt -rn -t virtiofs -o TARGET' 2>/dev/null)"
+  # Every check below asks the machine: without it they would all fail, each
+  # with a fix that does not apply.
+  if [ "$state" != running ]; then
+    printf '\n%s problem(s), %s warning(s). Start the podman machine, then run make doctor again: the other checks need it.\n' "$fails" "$warns"
+    exit 1
+  fi
+  if [ "$(podman machine inspect --format '{{.Rootful}}' 2>/dev/null)" = false ]; then ok "rootless"
+  else
+    warn "the machine runs rootful: a container escape would be root in the VM" \
+      "podman machine stop && podman machine set --rootful=false && podman machine start"
+  fi
+  mem="$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null)"
+  if [ "${mem:-0}" -ge 8192 ] 2>/dev/null; then ok "$mem MiB of memory"
+  else
+    warn "${mem:-unknown} MiB of memory: an IDE backend or two plus the jail need 8 GB or more" \
+      "podman machine stop && podman machine set --memory 8192 && podman machine start"
+  fi
+  # Nothing back (ssh failed, or findmnt is missing) is not "nothing
+  # shared": the fix for that one deletes the machine's volumes.
+  mounts="$(podman machine ssh 'findmnt -rn -t virtiofs -o TARGET' 2>/dev/null)" || mounts=""
+  if [ -z "$mounts" ]; then
+    warn "could not read which folders the VM shares (podman machine ssh gave nothing back)" \
+      "podman machine ssh 'findmnt -rn -t virtiofs -o TARGET', to see why"
+  else
     if printf '%s\n' "$mounts" | grep -qx '/Users'; then
       warn "the VM shares all of /Users: a container escape reaches your whole home" \
         "recreate the machine sharing only your projects and this repo: podman machine rm, then make podman-setup (this deletes its images and volumes, Claude's login included)"
     fi
     for d in "$DEV_PROJECTS" "$REPO"; do
+      # The launchers mount the real path (pwd -P), so that is the one the VM
+      # has to see. findmnt -r writes a space as \x20.
+      real="$(cd "$d" 2>/dev/null && pwd -P)" || real="$d"
       shared=no
       while IFS= read -r m; do
         [ -n "$m" ] || continue
-        case "$d/" in "$m"/*) shared=yes ;; esac
+        m="$(printf '%b' "$m")"
+        case "$real/" in "$m"/*) shared=yes ;; esac
       done <<<"$mounts"
-      if [ "$shared" = yes ]; then ok "the VM sees $d"
+      shown="$d"
+      [ "$real" = "$d" ] || shown="$d (really $real)"
+      if [ "$shared" = yes ]; then ok "the VM sees $shown"
       else
-        fail "the VM does not share $d: podman cannot mount it" \
-          "recreate the machine with make podman-setup (shares DEV_PROJECTS and this repo), after podman machine rm"
+        fail "the VM does not share $shown: podman cannot mount it" \
+          "recreate the machine with make podman-setup (shares DEV_PROJECTS and this repo), after podman machine rm, which deletes its images and volumes, Claude's login included"
       fi
     done
   fi
@@ -156,7 +173,13 @@ if ! podman image exists "$JAIL_IMAGE" 2>/dev/null; then
 elif volmsg="$(bash -c 'source "$1" && jail_check_volumes' _ "$REPO/claude-jail/common.sh" 2>&1)"; then
   ok "usable by the jail (or not created yet)"
 else
-  fail "$(printf '%s\n' "$volmsg" | sed -n 's/^ERROR: //p' | head -n 1)" "make fix-volumes"
+  # fix-volumes repairs a volume; it does nothing for a check that could not
+  # start its container.
+  volfix="make fix-volumes"
+  case "$volmsg" in
+    *"could not run"*) volfix="podman run --rm --entrypoint true $JAIL_IMAGE, to see why a container from the jail image does not start" ;;
+  esac
+  fail "$(printf '%s\n' "$volmsg" | sed -n 's/^ERROR: //p' | head -n 1)" "$volfix"
 fi
 
 # --- Dev containers ------------------------------------------------------------
@@ -176,7 +199,15 @@ installed="$HOME/.config/shell/dev.sh"
 if [ ! -f "$installed" ]; then
   warn "the aliases (claude-jail, newproj-*) are not installed" "make aliases, then open a new terminal"
 elif tail -n +4 "$installed" | cmp -s "$REPO/dev.sh" -; then
-  ok "aliases installed and up to date"
+  # The header 'make aliases' writes names the checkout the aliases run.
+  # shellcheck disable=SC2016  # matched as the literal text it is
+  baked="$(sed -n '2s/^: "\${DEV_INFRA:=\(.*\)}"$/\1/p' "$installed")"
+  if [ -n "$baked" ] && [ "$(cd "$baked" 2>/dev/null && pwd -P)" != "$REPO" ]; then
+    warn "the installed aliases run the launchers of another checkout ($baked)" \
+      "make aliases (from $REPO), then open a new terminal"
+  else
+    ok "aliases installed and up to date"
+  fi
 else
   warn "the installed aliases are older than this repo's dev.sh" "make aliases, then open a new terminal"
 fi
@@ -218,11 +249,16 @@ if [ ! -d "$JAIL_SECRETS_DIR" ]; then
   ok "none yet (make secrets PROJECT=<path> or MCP=<name> when you need them)"
 else
   secrets_real="$(readlink -f "$JAIL_SECRETS_DIR")"
-  case "$secrets_real/" in
-    "$(readlink -f "$DEV_PROJECTS" 2>/dev/null)"/*)
-      fail "$JAIL_SECRETS_DIR is inside DEV_PROJECTS, where the Claude jail can read it" \
-        "move it out, e.g. to ~/.config/dev-infra/secrets (JAIL_SECRETS_DIR)" ;;
-  esac
+  # Without a projects folder (readlink prints nothing) there is nothing to
+  # be inside of; an empty pattern would match every path.
+  projects_real="$(readlink -f "$DEV_PROJECTS" 2>/dev/null)" || projects_real=""
+  if [ -n "$projects_real" ]; then
+    case "$secrets_real/" in
+      "$projects_real"/*)
+        fail "$JAIL_SECRETS_DIR is inside DEV_PROJECTS, where the Claude jail can read it" \
+          "move it out, e.g. to ~/.config/dev-infra/secrets (JAIL_SECRETS_DIR)" ;;
+    esac
+  fi
   # shellcheck disable=SC2012
   read -r perms _ owner _ < <(ls -lnd -- "$JAIL_SECRETS_DIR")
   if [ "${perms:4:6}" != "------" ]; then

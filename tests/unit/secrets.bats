@@ -100,6 +100,30 @@ run_args_of() { python3 "$REPO/tests/lib/jsonc.py" --get runArgs "$1"; }
   cmp -s "$REPO/devcontainers/go/devcontainer.json" "$BATS_TEST_TMPDIR/elsewhere/.devcontainer/devcontainer.json"
 }
 
+@test "make secrets PROJECT: never reads or writes through a symlink in the project's .devcontainer" {
+  local outside="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$outside" "$PROJ/.devcontainer"
+  echo 'a host file' > "$outside/victim"
+  cp "$REPO/devcontainers/go/devcontainer.json" "$JSON"
+  # The temporary name the line used to be written to, prepared in advance.
+  ln -s "$outside/victim" "$PROJ/.devcontainer/devcontainer.json.tmp"
+  run make_repo secrets PROJECT="$PROJ"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$outside/victim")" = 'a host file' ]
+  [ -f "$JSON" ] && [ ! -L "$JSON" ]
+  grep -qF -- "--env-file=" "$JSON"
+
+  # devcontainer.json itself a symlink: left alone, with the line to add.
+  printf '{\n  "runArgs": [\n  ]\n}\n' > "$outside/other.json"
+  cp "$outside/other.json" "$outside/before.json"
+  ln -sf "$outside/other.json" "$JSON"
+  run make_repo secrets PROJECT="$PROJ"
+  [ "$status" -eq 0 ]
+  contains "$output" "is a symlink, or not a regular file: left alone"
+  cmp -s "$outside/other.json" "$outside/before.json"
+}
+
 @test "make secrets PROJECT: a devcontainer.json it cannot place the line in is left alone, with the line to add" {
   mkdir -p "$PROJ/.devcontainer"
   printf '{ "image": "x", "runArgs": ["--cap-drop=ALL"] }\n' > "$JSON"

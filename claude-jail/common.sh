@@ -163,6 +163,8 @@ jail_guard() {
 
   [ -n "${DEV_PROJECTS:-}" ] || jail_die "DEV_PROJECTS is not set." \
     "Source dev.sh ('make aliases') or export DEV_PROJECTS=<your projects dir>."
+  [ -d "$DEV_PROJECTS" ] || jail_die "DEV_PROJECTS ($DEV_PROJECTS) is not a directory." \
+    "Create it, or point it at your projects folder: make aliases DEV_PROJECTS=<dir>."
   projects="$(readlink -f "$DEV_PROJECTS")"
   if [ "$projects" = "/" ] || [ "$projects" = "$(readlink -f "$HOME")" ]; then
     jail_die "DEV_PROJECTS cannot be / or \$HOME: it has to be a dedicated directory."
@@ -839,20 +841,30 @@ jail_profile_path() {
   printf '%s/%s.conf\n' "$JAIL_PROFILES_DIR" "$(jail_project_rel)"
 }
 
+# jail_realpath PATH: PATH with its symlinks resolved, also when it does not
+# exist yet: its nearest existing part resolved, then the rest as written.
+# (BSD readlink -f fails on a path that does not exist, and on a dangling
+# symlink: that part is then kept as it is.)
+jail_realpath() {
+  local path="$1" rest="" real
+  while [ ! -e "$path" ] && [ ! -L "$path" ]; do
+    rest="/$(basename "$path")$rest"
+    path="$(dirname "$path")"
+  done
+  real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
+  printf '%s%s\n' "$real" "$rest"
+}
+
 # jail_outside_projects FILE WHAT HINT: stop when FILE is, or leads to, a path
 # inside $DEV_PROJECTS, where the jail can write (and read). FILE need not
 # exist yet; its nearest existing parent is resolved. WHAT names it in the
 # message, HINT says where it belongs. Without DEV_PROJECTS (a script run by
 # hand, not through make) there is nothing to compare with.
 jail_outside_projects() {
-  local path="$1" rest="" real projects
+  local real projects
   [ -n "${DEV_PROJECTS:-}" ] || return 0
-  while [ ! -e "$path" ] && [ ! -L "$path" ]; do
-    rest="/$(basename "$path")$rest"
-    path="$(dirname "$path")"
-  done
-  real="$(readlink -f "$path")$rest"
-  projects="$(readlink -f "$DEV_PROJECTS")"
+  real="$(jail_realpath "$1")"
+  projects="$(jail_realpath "$DEV_PROJECTS")"
   case "$real/" in
     "$projects"/*) jail_die "$2 $1 is inside DEV_PROJECTS ($real), where the jail can write." "$3" ;;
   esac
@@ -1093,6 +1105,12 @@ jail_allowlist_build() {
   local entries entry domain lines="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
   local pattern="^($label\\.)+$label\$"
   JAIL_ALLOWLIST_FILTER="" JAIL_ALLOWLIST_HASH=""
+  # One line: 'read' below would check the first one only, and the rest
+  # would reach the filter file as patterns of their own.
+  case "$JAIL_ALLOWLIST" in
+    *$'\n'*|*$'\r'*)
+      jail_die "$JAIL_FROM: the allowlist is one line of domains separated by spaces." ;;
+  esac
   [ -n "$JAIL_ALLOWLIST" ] || [ "${2:-}" = always ] || return 0
   [ -z "$1" ] || lines="$(jail_filter_lines "$1")"
   # read -a, not 'for in $JAIL_ALLOWLIST': no glob expansion of a '*'.

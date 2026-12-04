@@ -62,6 +62,13 @@ flags() {
   contains "$output" "DEV_PROJECTS is not set"
 }
 
+@test "guard: a DEV_PROJECTS that does not exist is named, not a silent exit" {
+  export DEV_PROJECTS="$BATS_TEST_TMPDIR/not-made-yet"
+  guard "$PROJ"
+  [ "$status" -eq 1 ]
+  contains "$output" "DEV_PROJECTS ($DEV_PROJECTS) is not a directory."
+}
+
 @test "guard: refuses DEV_PROJECTS=\$HOME" {
   export HOME="$BATS_TEST_TMPDIR/home"
   mkdir -p "$HOME/p"

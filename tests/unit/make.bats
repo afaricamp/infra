@@ -86,6 +86,65 @@ setup() {
   contains "$output" "is not a directory"
 }
 
+@test "devcontainer: never writes through a symlink a project holds, and a failed copy is a failure" {
+  local outside="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$outside" "$P/.devcontainer"
+  # A dangling link: -e is false, so FORCE=1 was not even needed.
+  ln -s "$outside/made.json" "$P/.devcontainer/devcontainer.json"
+  run make_repo devcontainer PROJECT="$P" TYPE=go
+  [ "$status" -ne 0 ]
+  contains "$output" "is a symlink, which can lead out of the project"
+  [ ! -e "$outside/made.json" ]
+
+  local Q="$BATS_TEST_TMPDIR/q"
+  mkdir -p "$Q"
+  ln -s "$outside" "$Q/.devcontainer"
+  run make_repo devcontainer PROJECT="$Q" TYPE=go FORCE=1
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$outside")" ]
+
+  # A folder that cannot be made: no 'OK', and make fails.
+  local R="$BATS_TEST_TMPDIR/r"
+  mkdir -p "$R"
+  touch "$R/.devcontainer"
+  run make_repo devcontainer PROJECT="$R" TYPE=go
+  [ "$status" -ne 0 ]
+  not grep -q '^OK' <<<"$output"
+
+  # Two types in one value are no type.
+  run make_repo devcontainer PROJECT="$BATS_TEST_TMPDIR/s" TYPE='go php'
+  [ "$status" -ne 0 ]
+  contains "$output" "unknown TYPE 'go php'"
+  [ ! -e "$BATS_TEST_TMPDIR/s" ]
+}
+
+@test "ai-sessions: never writes through a symlink a project holds" {
+  local outside="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$outside" "$P"
+  printf 'export EDITOR=vi\n' > "$outside/rc"
+  ln -s "$outside/rc" "$P/.gitignore"
+  run make_repo ai-sessions PROJECT="$P"
+  [ "$status" -eq 0 ]
+  contains "$output" "is a symlink or not a regular file: left alone"
+  [ "$(cat "$outside/rc")" = 'export EDITOR=vi' ]
+  cmp "$REPO/devkit/templates/ai-sessions/README.md" "$P/.ai-sessions/README.md"
+
+  local Q="$BATS_TEST_TMPDIR/q"
+  mkdir -p "$Q/.ai-sessions"
+  ln -s "$outside/rc" "$Q/.ai-sessions/README.md"
+  run make_repo ai-sessions PROJECT="$Q" FORCE=1
+  [ "$status" -ne 0 ]
+  contains "$output" "is a symlink, which can lead out of the project"
+  [ "$(cat "$outside/rc")" = 'export EDITOR=vi' ]
+
+  local R="$BATS_TEST_TMPDIR/r"
+  mkdir -p "$R"
+  ln -s "$outside" "$R/.ai-sessions"
+  run make_repo ai-sessions PROJECT="$R"
+  [ "$status" -ne 0 ]
+  [ ! -e "$outside/README.md" ]
+}
+
 @test "ai-sessions: copies the template and ignores everything else in the folder" {
   mkdir -p "$P"
   run make_repo ai-sessions PROJECT="$P"
