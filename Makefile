@@ -89,6 +89,8 @@ BATS_IMAGE     := localhost/dev-infra-bats:latest
 TESTS          ?= tests/integration
 SHELLCHECK     := docker.io/koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb
 HADOLINT       := docker.io/hadolint/hadolint:v2.12.0@sha256:30a8fd2e785ab6176eed53f74769e04f125afb2f74a6c52aef7d463583b6d45e
+ACTIONLINT     := docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+ZIZMOR         := ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
 # Reads image digests from the registries for 'make bump-images'.
 SKOPEO         := quay.io/skopeo/stable:v1.25.1@sha256:4784191278912fc8e8dd914fd28e65540c499798d59f688f97c7e1a22a259d38
 SCRIPTS        := dev.sh doctor.sh bump-images.sh claude-jail/common.sh claude-jail/launch_claude.sh \
@@ -99,7 +101,7 @@ SCRIPTS        := dev.sh doctor.sh bump-images.sh claude-jail/common.sh claude-j
                   claude-jail/egress-hardening/setup-auth.sh claude-jail/egress-hardening/auth-entrypoint.sh \
                   claude-jail/egress-hardening/prune-proxies.sh claude-jail/egress-hardening/mcp-servers.sh \
                   claude-jail/egress-hardening/launch_claude_jailed.sh \
-                  tests/static/policy.sh tests/ci/setup-rootless-podman.sh \
+                  tests/static/policy.sh tests/ci/setup-rootless-podman.sh tests/ci/claude-smoke.sh \
                   tests/unit/stubs/podman \
                   tests/integration/fixtures/claude-stub
 CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy \
@@ -554,13 +556,15 @@ bump-images: ## Pin every base image to the digest its tag points to now (review
 	@ENGINE="$(ENGINE)" SKOPEO="$(SKOPEO)" "$(CURDIR)/bump-images.sh" \
 	 Makefile $(CONTAINERFILES) tests/Containerfile
 
-lint: ## Run shellcheck and hadolint (in containers; nothing installed on the host)
+lint: ## Run shellcheck, hadolint, actionlint and zizmor (in containers; nothing installed on the host)
 	$(ENGINE) run --rm --security-opt label=disable -v "$(CURDIR)":/mnt:ro -w /mnt \
 	  $(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS)
 	@for f in $(CONTAINERFILES); do \
 	   echo "hadolint $$f"; \
 	   $(ENGINE) run --rm -i $(HADOLINT) /bin/hadolint --ignore DL3008 - < "$$f" || exit 1; \
 	 done
+	$(ENGINE) run --rm --security-opt label=disable -v "$(CURDIR)":/repo:ro -w /repo $(ACTIONLINT) $(wildcard .github/workflows/*.yml)
+	$(ENGINE) run --rm --security-opt label=disable -v "$(CURDIR)":/repo:ro -w /repo $(ZIZMOR) --offline .github/workflows
 
 # --- Tests (see README, "Tests") ---------------------------------------------
 
