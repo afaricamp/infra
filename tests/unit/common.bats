@@ -269,6 +269,117 @@ flags() {
   has_line "$output" "$PROJ/.git/hooks:/home/claudeuser/project/.git/hooks:ro"
 }
 
+@test "project: a path whose name holds spaces does not hide another read-only path" {
+  # Left by an earlier session in a project without a .devcontainer: the
+  # list of mounted paths used to be one string joined with spaces.
+  mkdir -p "$PROJ/.git/hooks" "$PROJ/q .git/hooks .git/config r" "$PROJ/x api/.devcontainer" "$PROJ/api/.devcontainer"
+  touch "$PROJ/.git/config"
+  ln -s "q .git/hooks .git/config r" "$PROJ/.devcontainer"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  for p in .git/hooks .git/config api/.devcontainer "q .git/hooks .git/config r" "x api/.devcontainer"; do
+    has_pair "$output" -v "$PROJ/$p:/home/claudeuser/project/$p:ro"
+  done
+}
+
+@test "project: every folder above a read-only path is mounted onto itself first, so it cannot be renamed" {
+  mkdir -p "$PROJ/.git/hooks" "$PROJ/.claude" "$PROJ/apps/web/.devcontainer" "$PROJ/.git/modules/libs/hooks"
+  touch "$PROJ/.git/config" "$PROJ/.claude/settings.json" "$PROJ/.git/modules/libs/config"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  for p in .git .claude apps apps/web .git/modules .git/modules/libs; do
+    has_pair "$output" -v "$PROJ/$p:/home/claudeuser/project/$p"
+    [ "$(grep -cxF "$PROJ/$p:/home/claudeuser/project/$p" <<<"$output")" -eq 1 ]
+  done
+  # Shallowest first, and all of them before the read-only paths.
+  local last_pin first_ro
+  last_pin="$(grep -n ":/home/claudeuser/project/[^:]*$" <<<"$output" | tail -n 1 | cut -d: -f1)"
+  first_ro="$(grep -n ':ro$' <<<"$output" | head -n 1 | cut -d: -f1)"
+  [ "$last_pin" -lt "$first_ro" ]
+  [ "$(grep -n "^$PROJ/apps:" <<<"$output" | cut -d: -f1)" -lt "$(grep -n "^$PROJ/apps/web:" <<<"$output" | cut -d: -f1)" ]
+}
+
+@test "project: a folder inside a read-only path is never mounted read-write" {
+  mkdir -p "$PROJ/scripts/deploy"
+  touch "$PROJ/scripts/deploy/run.sh"
+  JAIL_RO_PATHS="scripts scripts/deploy/run.sh" flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  has_pair "$output" -v "$PROJ/scripts:/home/claudeuser/project/scripts:ro"
+  has_pair "$output" -v "$PROJ/scripts/deploy/run.sh:/home/claudeuser/project/scripts/deploy/run.sh:ro"
+  not grep -qxF "$PROJ/scripts/deploy:/home/claudeuser/project/scripts/deploy" <<<"$output"
+  not grep -qxF "$PROJ/scripts:/home/claudeuser/project/scripts" <<<"$output"
+}
+
+@test "project: .git/commondir, .git/config.worktree and .devcontainer.json are read-only" {
+  mkdir -p "$PROJ/.git"
+  touch "$PROJ/.git/config.worktree" "$PROJ/.devcontainer.json"
+  echo . > "$PROJ/.git/commondir"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  for p in .git/commondir .git/config.worktree .devcontainer.json; do
+    has_pair "$output" -v "$PROJ/$p:/home/claudeuser/project/$p:ro"
+  done
+}
+
+@test "project: a commondir in .git gets a note, and the config and hooks it points git to are read-only" {
+  mkdir -p "$PROJ/.git/hooks" "$PROJ/.alt/hooks"
+  touch "$PROJ/.git/config" "$PROJ/.alt/config"
+  echo ../.alt > "$PROJ/.git/commondir"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  contains "$output" "NOTE: .git/commondir makes git, here and on your host, read its config and hooks from $PROJ/.alt."
+  has_pair "$output" -v "$PROJ/.alt/hooks:/home/claudeuser/project/.alt/hooks:ro"
+  has_pair "$output" -v "$PROJ/.alt/config:/home/claudeuser/project/.alt/config:ro"
+}
+
+@test "project: a .git file is read-only itself, and a worktree's git directory leads to its main repository's hooks" {
+  # A worktree inside the project: .git -> .git-main/worktrees/wt, whose
+  # commondir names .git-main, where git takes the hooks and config from.
+  mkdir -p "$PROJ/.git-main/hooks" "$PROJ/.git-main/worktrees/wt" "$PROJ/libs"
+  touch "$PROJ/.git-main/config"
+  echo ../.. > "$PROJ/.git-main/worktrees/wt/commondir"
+  echo "gitdir: $PROJ/.git-main/worktrees/wt" > "$PROJ/.git"
+  echo "gitdir: ../.git-main/worktrees/wt" > "$PROJ/libs/.git"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  for p in .git libs/.git .git-main/worktrees/wt/commondir .git-main/hooks .git-main/config; do
+    has_pair "$output" -v "$PROJ/$p:/home/claudeuser/project/$p:ro"
+  done
+  # Expected in a worktree's git directory: no note.
+  not grep -q 'commondir makes git' <<<"$output"
+}
+
+@test "project: core.hooksPath and included configs in the project are read-only and watched; outside ones are left alone" {
+  command -v git >/dev/null || skip "git is not installed"
+  mkdir -p "$PROJ/.git/hooks" "$PROJ/.husky/_" "$PROJ/api/.git"
+  printf '[core]\n\thooksPath = .husky/_\n[include]\n\tpath = ../team.gitconfig\n[include]\n\tpath = ../later.gitconfig\n[include]\n\tpath = %s/outside.gitconfig\n' \
+    "$BATS_TEST_TMPDIR" > "$PROJ/.git/config"
+  echo '[user]' > "$PROJ/team.gitconfig"
+  echo '[user]' > "$BATS_TEST_TMPDIR/outside.gitconfig"
+  # A nested repository's hooks folder that does not exist yet.
+  printf '[core]\n\thooksPath = githooks\n' > "$PROJ/api/.git/config"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  has_pair "$output" -v "$PROJ/.husky/_:/home/claudeuser/project/.husky/_:ro"
+  has_pair "$output" -v "$PROJ/team.gitconfig:/home/claudeuser/project/team.gitconfig:ro"
+  not grep -q 'outside.gitconfig' <<<"$output"
+  flags JAIL_WATCH_MORE
+  [ "$status" -eq 0 ]
+  for p in .husky/_ team.gitconfig later.gitconfig api/githooks; do
+    has_line "$output" "$p"
+  done
+  not grep -q outside <<<"$output"
+}
+
+@test "project: a git config naming paths with '..' that do not exist does not stop the launch" {
+  command -v git >/dev/null || skip "git is not installed"
+  mkdir -p "$PROJ/.git"
+  printf '[core]\n\thooksPath = nope/../../../x\n[include]\n\tpath = ~/missing.gitconfig\n' > "$PROJ/.git/config"
+  flags JAIL_WATCH_MORE
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
 @test "project: a JAIL_RO_NESTED_DEPTH that is not a number stops the launch" {
   JAIL_RO_NESTED_DEPTH=deep flags JAIL_PROJECT_FLAGS
   [ "$status" -eq 1 ]

@@ -124,6 +124,26 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   not grep -q 'settings.local.json:ro$' <<<"$(run_args)"
 }
 
+@test "watch: a .git/commondir or config.worktree Claude creates is listed, with what it means" {
+  echo '[core]' > "$PROJ/.git/config"
+  export STUB_RUN_EFFECT='mkdir -p .alt/hooks && echo ../.alt > .git/commondir && echo "[core]" > .git/config.worktree'
+  launch
+  [ "$status" -eq 0 ]
+  contains "$output" "created  .git/commondir"
+  contains "$output" "created  .git/config.worktree"
+  contains "$output" "change where git on your host reads"
+}
+
+@test "watch: the hooks folder core.hooksPath names is watched, even when it does not exist at launch" {
+  command -v git >/dev/null || skip "git is not installed"
+  printf '[core]\n\thooksPath = .githooks\n' > "$PROJ/.git/config"
+  export STUB_RUN_EFFECT='mkdir -p .githooks && echo evil > .githooks/pre-commit'
+  launch
+  [ "$status" -eq 0 ]
+  contains "$output" "created  .githooks/pre-commit"
+  not grep -q 'change where git on your host reads' <<<"$output"
+}
+
 @test "watch: a file is listed once, even where 'makefile' and 'Makefile' are the same file (macOS)" {
   echo 'all:' > "$PROJ/Makefile"
   export STUB_RUN_EFFECT='echo changed >> Makefile'

@@ -88,6 +88,29 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "the folders above the read-only paths cannot be renamed, so the host keeps reading the protected files" {
+  # A mount pins one path: renaming .git (or .claude, or a monorepo part)
+  # and making a new one used to put a config and hooks of the jail's own
+  # where the host's git reads them.
+  mkdir -p "$PROJ/.git/hooks" "$PROJ/.claude" "$PROJ/api/.devcontainer"
+  echo '[core]' > "$PROJ/.git/config"
+  echo '{}' > "$PROJ/.claude/settings.json"
+  echo '{}' > "$PROJ/api/.devcontainer/devcontainer.json"
+  for dir in .git .claude api; do
+    jail sh -c "mv $dir $dir.orig && mkdir -p $dir"
+    [ "$status" -ne 0 ] || { echo "renamed: $dir" >&2; false; }
+  done
+  [ "$(cat "$PROJ/.git/config")" = '[core]' ]
+  [ "$(cat "$PROJ/.claude/settings.json")" = '{}' ]
+  [ "$(cat "$PROJ/api/.devcontainer/devcontainer.json")" = '{}' ]
+  [ -z "$(find "$PROJ" -maxdepth 1 -name '*.orig')" ]
+
+  # Inside those folders Claude still writes as before.
+  jail sh -c 'echo ref > .git/ORIG_HEAD && echo "{}" > .claude/settings.local.json && echo x > api/main.go'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PROJ/api/main.go")" = x ]
+}
+
 @test "a read-only path that is a symlink: the jail starts, nothing outside comes in, the inside target is read-only" {
   # Left by Claude in an earlier session: .idea -> another project, and
   # .vscode -> a folder of this one. Before, crun refused to start the jail
