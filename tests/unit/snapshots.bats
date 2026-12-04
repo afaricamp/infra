@@ -160,6 +160,49 @@ session() {
   [ -z "$(find "$DEV_PROJECTS" -maxdepth 1 -name '.*restoring*')" ]
 }
 
+@test "make restore-snapshot: dependency folders never go through a symlink the snapshot holds" {
+  # An earlier session left pkg -> another project; the snapshot keeps it as
+  # a link. The session to undo made pkg a real folder with a vendor/ in it.
+  mkdir -p "$DEV_PROJECTS/other"
+  echo v1 > "$PROJ/a.txt"
+  ln -s ../other "$PROJ/pkg"
+  session
+  mv "$PROJ/pkg" "$BATS_TEST_TMPDIR/old-link"
+  mkdir -p "$PROJ/pkg/vendor/evil" "$PROJ/node_modules/dep"
+  echo planted > "$PROJ/pkg/vendor/evil/x.go"
+  echo dep > "$PROJ/node_modules/dep/index.js"
+
+  run make_repo restore-snapshot PROJECT="$PROJ"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "$DEV_PROJECTS/other")" ]
+  [ -L "$PROJ/pkg" ]
+  [ "$(cat "$PROJ/node_modules/dep/index.js")" = dep ]
+  # Left with the project it replaced, for you to look at.
+  local kept; kept="$(find "$SNAPS" -maxdepth 1 -type d -name 'replaced-*')"
+  [ "$(cat "$kept/pkg/vendor/evil/x.go")" = planted ]
+}
+
+@test "make restore-snapshot: a name with a newline brings nothing in from outside the project" {
+  # A folder named 'x<newline><path of a host folder>/vendor' used to be read
+  # as two lines, the second one relative to /.
+  local host="$BATS_TEST_TMPDIR/host-only" rel
+  mkdir -p "$host/vendor"
+  echo private > "$host/vendor/private.txt"
+  rel="${host#/}"
+  touch "$PROJ/x"
+  mkdir -p "$PROJ/$rel"
+  session
+  mkdir -p "$PROJ/x
+$rel/vendor"
+
+  run make_repo restore-snapshot PROJECT="$PROJ"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$host/vendor/private.txt")" = private ]
+  [ -z "$(find "$PROJ" -name private.txt)" ]
+}
+
 @test "make restore-snapshot: SNAPSHOT picks one; a bad, unknown or missing one changes nothing" {
   echo one > "$PROJ/f.txt"
   session

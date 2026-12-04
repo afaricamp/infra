@@ -33,6 +33,22 @@ snapshots_of() {
   find "$1" -maxdepth 1 -type f -name '*.tar.gz' | sort -r
 }
 
+# restored_place NEW REL: where REL goes in the restored tree NEW: printed
+# when every folder above it there is a real folder (not a symlink) and REL
+# itself is free; status 1 otherwise.
+restored_place() {
+  local cur="$1" rest="$2"
+  while :; do
+    case "$rest" in */*) ;; *) break ;; esac
+    cur="$cur/${rest%%/*}"
+    rest="${rest#*/}"
+    if [ -L "$cur" ] || [ ! -d "$cur" ]; then return 1; fi
+  done
+  cur="$cur/$rest"
+  if [ -e "$cur" ] || [ -L "$cur" ]; then return 1; fi
+  printf '%s\n' "$cur"
+}
+
 cmd_list() {
   local dir f first=1
   in_project "$1"
@@ -48,7 +64,7 @@ cmd_list() {
 }
 
 cmd_restore() {
-  local here parent base dir file name new kept p rel e excludes
+  local here parent base dir file name new kept p rel e excludes dest
   in_project "$1"
   here="$(pwd -P)"
   dir="$(jail_snapshot_dir)" || exit 1
@@ -83,15 +99,20 @@ cmd_restore() {
     jail_die "could not unpack $file (see the tar error above). The project was not touched."
   fi
   # The dependency folders were not saved: take them over from the project
-  # as it is now, where the restored tree has a place for them.
+  # as it is now, where the restored tree has a place for them. The project
+  # is what the session left, so its names are not trusted: NUL-separated (a
+  # name can hold a newline), only paths under it, and only into a folder of
+  # the restored tree that is a real folder all the way down, never through
+  # a symlink the snapshot holds (it would lead out of the project).
   read -r -a excludes <<<"$JAIL_SNAPSHOT_EXCLUDE"
   if [ "${#excludes[@]}" -gt 0 ]; then
     e=()
     for p in "${excludes[@]}"; do e+=(-o -name "$p"); done
-    while IFS= read -r p; do
+    while IFS= read -r -d '' p; do
+      case "$p" in "$here"/?*) ;; *) continue ;; esac
       rel="${p#"$here"/}"
-      if [ -d "$new/$(dirname "$rel")" ] && [ ! -e "$new/$rel" ]; then mv -- "$p" "$new/$rel"; fi
-    done < <(find "$here" -mindepth 1 -type d \( "${e[@]:1}" \) -prune -print 2>/dev/null)
+      if dest="$(restored_place "$new" "$rel")"; then mv -- "$p" "$dest"; fi
+    done < <(find "$here" -mindepth 1 -type d \( "${e[@]:1}" \) -prune -print0 2>/dev/null)
   fi
   mv -- "$here" "$kept" ||
     jail_die "could not move the project aside to $kept: it is where it was." \

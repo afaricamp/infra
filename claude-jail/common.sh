@@ -244,10 +244,17 @@ jail_check_volumes() {
 #   .devcontainer  Gateway reads runArgs/mounts from it, and 'initializeCommand'
 #                  runs on the host by spec. Writable, it is a way out. The
 #                  nested ones of a monorepo too (see JAIL_RO_NESTED_DEPTH).
+#   .devcontainer.json
+#                  the same file, in the other place the spec allows.
 #   .git/hooks     run by git on the host (commit, checkout, ...).
 #   .git/config    core.fsmonitor / core.hooksPath / aliases run commands on the
 #                  host; this also means 'git config'/'git remote add' fail in
 #                  the jail.
+#   .git/config.worktree, .git/commondir
+#                  git reads config from the first (extensions.worktreeConfig),
+#                  and takes its config and hooks from the folder the second
+#                  names: one created by the jail would point git elsewhere
+#                  without touching .git/config or .git/hooks.
 #   .gitmodules    'git submodule update' on the host fetches from the URLs in it.
 #   .envrc         direnv runs it on the host.
 #   .claude/settings.json, .mcp.json
@@ -263,31 +270,49 @@ jail_check_volumes() {
 # JAIL_RO_PATHS overrides the list (space separated, relative to the project);
 # ro_paths in the project's profile adds to it (see jail_settings).
 #
+# A mount pins one path, not the folders above it: the jail could rename
+# .git, make a new one with a config and hooks of its own, and the host's git
+# would read those. So every folder between the project and a read-only path
+# is mounted onto itself as well, read-write: a mount point cannot be renamed
+# or removed (EBUSY). The price is that rename(2) across one of those folders
+# fails with EXDEV: 'mv' copies instead, 'git mv' from one part of a monorepo
+# to another does not work in the jail (see jail_ro_mounts).
+#
 # The label is the SHARED one (:z, container_file_t with no MCS category), not
 # a private ':Z'. The project is meant to be open in several containers at
 # once (this jail, the dev container, a second jail), and ':Z' relabels the
 # whole tree for one container only: whichever starts last would cut the
 # others off mid-session with 'Permission denied'. A project left with a
 # private label by an older version is fixed by the next launch.
-JAIL_DEFAULT_RO_PATHS=".devcontainer .git/hooks .git/config .gitmodules .envrc .claude/settings.json .mcp.json .vscode .idea"
+JAIL_DEFAULT_RO_PATHS=".devcontainer .devcontainer.json .git/hooks .git/config .git/config.worktree .git/commondir .gitmodules .envrc .claude/settings.json .mcp.json .vscode .idea"
 
-# Below the top level, the same host-run files show up in three more places,
-# found at launch down to JAIL_RO_NESTED_DEPTH levels (default 4; 0 turns all
-# three off), skipping node_modules and vendor so a big tree stays fast:
+# Below the top level, the same host-run files show up in more places, found
+# at launch down to JAIL_RO_NESTED_DEPTH levels (default 4; 0 turns this scan
+# off), skipping node_modules and vendor so a big tree stays fast:
 #   - nested .devcontainer folders: a monorepo with one dev container per
 #     part (api/.devcontainer, web/.devcontainer, see newproj-mono);
-#   - nested git repositories: their .git/hooks and .git/config;
-#   - git directories that a .git FILE points to (submodule checkouts,
-#     worktrees), including the submodules' own under .git/modules: their
-#     hooks and config, when they are inside the project. When one is
-#     outside, the jail cannot reach it (it is not mounted): a note says git
-#     will not work for it inside the jail.
-# The top-level .devcontainer and .git stay under JAIL_RO_PATHS, so overriding
-# that list still decides about them.
+#   - nested git repositories: their hooks, config, config.worktree and
+#     commondir;
+#   - .git FILES (submodule checkouts, worktrees): the file itself, whose
+#     'gitdir:' line decides where git goes, and the git directory it points
+#     to when that is inside the project. When it is outside, the jail cannot
+#     reach it (it is not mounted): a note says git will not work for it
+#     inside the jail. Submodules keep theirs under .git/modules: the hooks
+#     and config there too;
+#   - what those git files point git to, the top-level .git's included:
+#     the folder a commondir names, the files a config includes, and the
+#     hooks folder core.hooksPath names (see jail_ro_gitrefs).
+# The top-level .devcontainer and the files in .git stay under JAIL_RO_PATHS,
+# so overriding that list still decides about them.
 JAIL_RO_NESTED_DEPTH="${JAIL_RO_NESTED_DEPTH:-4}"
 
+# Paths the exit report watches besides JAIL_WATCH_PATHS, found by the scan:
+# whole paths, relative to the project, never split or globbed.
+JAIL_WATCH_MORE=()
+
 # jail_ro_add REL: mount the project's REL read-only, if it exists and is not
-# mounted yet. Uses jail_project_flags's locals 'here' and 'seen'.
+# queued yet. Uses jail_project_flags's locals 'here', 'ro_rels' and
+# 'ro_reals'; jail_ro_mounts turns them into flags.
 # REL can be a symlink, or go through one: Claude can leave one in the
 # project for the next launch (.idea -> somewhere). The mount source follows
 # it on the host, while crun refuses a target that is a symlink inside the
@@ -295,8 +320,10 @@ JAIL_RO_NESTED_DEPTH="${JAIL_RO_NESTED_DEPTH:-4}"
 # points to. The path is resolved first: what it points to inside the project
 # is mounted at its real place, and anything that leads out of the project
 # (also a '..') is not mounted at all, with a note.
+# Paths are compared whole: they can hold spaces, so a list joined with
+# spaces would let one name ('x .git/hooks y') hide another.
 jail_ro_add() {
-  local real rel
+  local real rel r
   case "/$1/" in
     */../*) jail_die "the read-only path '$1' leads out of the project." \
       "Check JAIL_RO_PATHS, or ro_paths in the project's profile." ;;
@@ -308,15 +335,114 @@ jail_ro_add() {
     *) printf 'NOTE: %s leads out of the project (to %s): not mounted in the jail.\n' "$1" "$real" >&2
        return 0 ;;
   esac
-  case "$seen" in *" $rel "*) return 0 ;; esac
-  seen="$seen$rel "
-  JAIL_PROJECT_FLAGS+=(-v "$real":"$JAIL_HOME/project/$rel":ro)
+  for r in ${ro_rels[@]+"${ro_rels[@]}"}; do
+    [ "$r" != "$rel" ] || return 0
+  done
+  ro_rels+=("$rel")
+  ro_reals+=("$real")
 }
 
-# jail_ro_gitfile REL: REL is a .git file ('gitdir: <path>'). Protect the hooks
-# and config of the directory it points to, or note that it is out of reach.
+# jail_ro_named PATH BASE: a path that a git config file names (an included
+# file, core.hooksPath), PATH as written there and BASE the folder it is
+# relative to. Inside the project it is watched, since the jail could create
+# it, and mounted read-only if it exists. The config may name anything, so
+# nothing here stops the launch.
+jail_ro_named() {
+  local path="$1" rest="" real
+  case "$path" in
+    \~/*) path="$HOME/${path#\~/}" ;;
+    /*) ;;
+    *) path="$2/$path" ;;
+  esac
+  # The nearest part that exists, resolved; the rest as written.
+  while [ ! -e "$path" ] && [ ! -L "$path" ]; do
+    rest="/$(basename "$path")$rest"
+    path="$(dirname "$path")"
+  done
+  case "$rest/" in */../*|*/./*) return 0 ;; esac
+  real="$(readlink -f "$path")" || return 0
+  real="$real$rest"
+  case "$real/" in
+    "$here"/?*) real="${real#"$here"/}" ;;
+    *) return 0 ;;
+  esac
+  JAIL_WATCH_MORE+=("$real")
+  [ -n "$rest" ] || jail_ro_add "$real"
+}
+
+# jail_ro_gitconfig CONFIG WORKTREE: CONFIG is a git config file in the
+# project, WORKTREE the folder its repository checks out (both relative). What
+# it makes git read from elsewhere, when that is in the project: the files it
+# includes (include.path, includeIf.*.path), and the hooks folder core.hooksPath
+# names (husky, lefthook; .git/hooks is then unused). Read with 'git config
+# --file' from /, so no repository is opened and nothing in it runs. Without
+# git on this machine there is nothing to read it with, and nothing to run it
+# either.
+jail_ro_gitconfig() {
+  local cfg="$here/$1" wt="$here/$2" origin kv
+  { [ -f "$cfg" ] && command -v git >/dev/null 2>&1; } || return 0
+  # -z: 'file:<path>' NUL '<key>' LF '<value>' NUL, for each entry.
+  while IFS= read -r -d '' origin && IFS= read -r -d '' kv; do
+    case "$kv" in *$'\n'*) ;; *) continue ;; esac
+    origin="${origin#file:}"
+    case "${kv%%$'\n'*}" in
+      core.hookspath)
+        jail_ro_named "${kv#*$'\n'}" "$wt" ;;
+      include.path|includeif.*.path)
+        jail_ro_named "${kv#*$'\n'}" "$(dirname "$origin")" ;;
+    esac
+  done < <(cd / && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+             git config -z --file "$cfg" --includes --show-origin --list 2>/dev/null)
+}
+
+# jail_ro_gitrefs DIR WORKTREE [main]: what git reads besides the files in
+# DIR, a git directory in the project, WORKTREE the folder it checks out (both
+# relative). DIR/commondir names the folder whose config and hooks git uses:
+# the git directory of a worktree has one, a repository's own .git ('main')
+# never does, so there a note says so. That folder's hooks and config are
+# protected when it is in the project. Then the configs (jail_ro_gitconfig).
+jail_ro_gitrefs() {
+  local dir="$1" wt="$2" line common=""
+  if [ -f "$here/$dir/commondir" ]; then
+    line="$(head -n 1 "$here/$dir/commondir")"
+    case "$line" in /*) common="$line" ;; *) common="$here/$dir/$line" ;; esac
+    common="$(cd "$common" 2>/dev/null && pwd -P)" || common=""
+    if [ -n "$common" ] && [ -n "${3:-}" ]; then
+      printf 'NOTE: %s/commondir makes git, here and on your host, read its config and hooks from %s.\n' "$dir" "$common" >&2
+      printf '      A repository'\''s .git does not have one: look at it before you use git there.\n' >&2
+    fi
+    case "$common/" in
+      /) ;;
+      "$here"/?*)
+        common="${common#"$here"/}"
+        jail_ro_add "$common/hooks"
+        jail_ro_add "$common/config"
+        jail_ro_add "$common/config.worktree" ;;
+      *) [ -n "${3:-}" ] || printf 'NOTE: %s/commondir points to a git directory outside the project (%s).\n' "$dir" "$common" >&2
+         common="" ;;
+    esac
+  fi
+  jail_ro_gitconfig "$dir/config" "$wt"
+  jail_ro_gitconfig "$dir/config.worktree" "$wt"
+  [ -z "$common" ] || jail_ro_gitconfig "$common/config" "$wt"
+}
+
+# jail_ro_gitdir DIR WORKTREE [main]: protect DIR, a git directory in the
+# project: the files in it that run commands on the host or point git
+# elsewhere, then what they point to (jail_ro_gitrefs).
+jail_ro_gitdir() {
+  local f
+  for f in hooks config config.worktree commondir; do jail_ro_add "$1/$f"; done
+  jail_ro_gitrefs "$@"
+}
+
+# jail_ro_gitfile REL: REL is a .git file ('gitdir: <path>'). It is mounted
+# read-only itself, so its gitdir line cannot be pointed elsewhere, and the
+# git directory it names is protected, or noted as out of reach.
 jail_ro_gitfile() {
   local line target
+  [ -f "$here/$1" ] || return 0
+  jail_ro_add "$1"
   line="$(head -n 1 "$here/$1" 2>/dev/null)"
   case "$line" in
     "gitdir: "*) target="${line#gitdir: }" ;;
@@ -325,25 +451,16 @@ jail_ro_gitfile() {
   case "$target" in /*) ;; *) target="$(dirname "$here/$1")/$target" ;; esac
   target="$(cd "$target" 2>/dev/null && pwd -P)" || return 0
   case "$target/" in
-    "$here"/*)
-      jail_ro_add "${target#"$here"/}/hooks"
-      jail_ro_add "${target#"$here"/}/config" ;;
+    "$here"/?*)
+      jail_ro_gitdir "${target#"$here"/}" "$(dirname "$1")" ;;
     *) printf 'NOTE: %s points to a git directory outside the project (%s):\n      git cannot use it inside the jail, and the jail cannot change it.\n' \
          "$1" "$target" >&2 ;;
   esac
 }
 
-jail_project_flags() {
-  local here p seen=" "
-  here="$(pwd -P)"
-  # The label tells 'make restore-snapshot' a jail is using this project.
-  JAIL_PROJECT_FLAGS=(-v "$here":"$JAIL_HOME/project":z --label "dev-infra.project=$here")
-  for p in $JAIL_RO_PATHS; do jail_ro_add "$p"; done
-  case "$JAIL_RO_NESTED_DEPTH" in
-    ''|*[!0-9]*) jail_die "JAIL_RO_NESTED_DEPTH must be a number (got '$JAIL_RO_NESTED_DEPTH')." ;;
-  esac
-  [ "$JAIL_RO_NESTED_DEPTH" -gt 0 ] || return 0
-
+# jail_ro_scan: the nested scan described above JAIL_RO_NESTED_DEPTH.
+jail_ro_scan() {
+  local p
   # Submodules keep their git directories under .git/modules/<name>.
   if [ -d "$here/.git/modules" ]; then
     while IFS= read -r p; do
@@ -357,12 +474,16 @@ jail_project_flags() {
     p="${p#"$here"/./}"
     case "$p" in
       .devcontainer) ;;                              # top level: JAIL_RO_PATHS
-      .git) [ -f "$here/.git" ] && jail_ro_gitfile .git ;;
+      .git)
+        if [ -f "$here/.git" ]; then
+          jail_ro_gitfile .git
+        elif [ -d "$here/.git" ]; then
+          jail_ro_gitrefs .git . main                # its files: JAIL_RO_PATHS
+        fi ;;
       */.devcontainer) jail_ro_add "$p" ;;
       */.git)
         if [ -d "$here/$p" ]; then
-          jail_ro_add "$p/hooks"
-          jail_ro_add "$p/config"
+          jail_ro_gitdir "$p" "$(dirname "$p")" main
         else
           jail_ro_gitfile "$p"
         fi ;;
@@ -370,7 +491,53 @@ jail_project_flags() {
   done < <(find "$here/." -maxdepth "$JAIL_RO_NESTED_DEPTH" \
              \( -name node_modules -o -name vendor \) -prune -o \
              \( -name .devcontainer -o -name .git \) -print -prune 2>/dev/null)
-  return 0
+}
+
+# jail_ro_mounts: JAIL_PROJECT_FLAGS gets each folder above a read-only path
+# mounted onto itself, read-write and shallowest first, then the read-only
+# paths. A folder that is a mount point cannot be renamed or removed, so the
+# path the host reads stays the one that was checked (see the note above
+# JAIL_DEFAULT_RO_PATHS). A folder that is, or is inside, a read-only path is
+# left alone: it is read-only already, and mounting it read-write would undo
+# that.
+jail_ro_mounts() {
+  local rel rest up r skip pinned=() i
+  for rel in ${ro_rels[@]+"${ro_rels[@]}"}; do
+    rest="$rel" up=""
+    while :; do
+      case "$rest" in */*) ;; *) break ;; esac
+      up="${up:+$up/}${rest%%/*}"
+      rest="${rest#*/}"
+      skip=0
+      for r in "${ro_rels[@]}"; do
+        case "$up/" in "$r"/*) skip=1; break ;; esac
+      done
+      for r in ${pinned[@]+"${pinned[@]}"}; do
+        [ "$r" != "$up" ] || { skip=1; break; }
+      done
+      [ "$skip" = 1 ] && continue
+      pinned+=("$up")
+      JAIL_PROJECT_FLAGS+=(-v "$here/$up":"$JAIL_HOME/project/$up")
+    done
+  done
+  [ "${#ro_rels[@]}" -gt 0 ] || return 0
+  for i in "${!ro_rels[@]}"; do
+    JAIL_PROJECT_FLAGS+=(-v "${ro_reals[$i]}":"$JAIL_HOME/project/${ro_rels[$i]}":ro)
+  done
+}
+
+jail_project_flags() {
+  local here p ro_rels=() ro_reals=()
+  here="$(pwd -P)"
+  # The label tells 'make restore-snapshot' a jail is using this project.
+  JAIL_PROJECT_FLAGS=(-v "$here":"$JAIL_HOME/project":z --label "dev-infra.project=$here")
+  JAIL_WATCH_MORE=()
+  for p in $JAIL_RO_PATHS; do jail_ro_add "$p"; done
+  case "$JAIL_RO_NESTED_DEPTH" in
+    ''|*[!0-9]*) jail_die "JAIL_RO_NESTED_DEPTH must be a number (got '$JAIL_RO_NESTED_DEPTH')." ;;
+  esac
+  [ "$JAIL_RO_NESTED_DEPTH" -eq 0 ] || jail_ro_scan
+  jail_ro_mounts
 }
 
 # --- Container name: unique per launch, so several projects can run at once ---
@@ -467,10 +634,12 @@ fi
 # JAIL_WATCH_PATHS: space-separated paths or globs relative to the project
 # (directories are walked); empty turns the report off. watch_paths in the
 # project's profile adds to the list (see jail_settings).
-# The read-only paths are watched too: a read-only mount only covers what
+# Most read-only paths are watched too: a read-only mount only covers what
 # exists at launch, so this lists the ones Claude creates. And
-# .claude/settings.local.json, which stays writable on purpose.
-JAIL_DEFAULT_WATCH_PATHS="Makefile GNUmakefile makefile package.json composer.json go.mod .envrc .github/workflows *.sh .git/hooks .git/config .gitmodules .claude/settings.json .claude/settings.local.json .mcp.json .devcontainer"
+# .claude/settings.local.json, which stays writable on purpose. The scan adds
+# what git's own files name (JAIL_WATCH_MORE: a core.hooksPath folder, an
+# included config), which may not exist yet either.
+JAIL_DEFAULT_WATCH_PATHS="Makefile GNUmakefile makefile package.json composer.json go.mod .envrc .github/workflows *.sh .git/hooks .git/config .git/config.worktree .git/commondir .gitmodules .claude/settings.json .claude/settings.local.json .mcp.json .devcontainer .devcontainer.json"
 
 # jail_sha256: the SHA-256 of stdin, with whatever this host has.
 jail_sha256() {
@@ -487,11 +656,16 @@ jail_sha256() {
 jail_watch_snapshot() {
   (
     cd "$1" || exit 0
-    for p in $JAIL_WATCH_PATHS; do
-      for f in $p; do
+    {
+      for p in $JAIL_WATCH_PATHS; do
+        for f in $p; do
+          if [ -d "$f" ]; then find "$f" -type f; elif [ -f "$f" ]; then printf '%s\n' "$f"; fi
+        done
+      done
+      for f in ${JAIL_WATCH_MORE[@]+"${JAIL_WATCH_MORE[@]}"}; do
         if [ -d "$f" ]; then find "$f" -type f; elif [ -f "$f" ]; then printf '%s\n' "$f"; fi
       done
-    done | while IFS= read -r f; do
+    } | while IFS= read -r f; do
       # 'ls -di' is the portable way to read an inode ('stat' takes different
       # flags on GNU and BSD); only the number is used, never the name.
       # shellcheck disable=SC2012
@@ -541,6 +715,10 @@ jail_watch_report() {
       echo ">> Claude changed files that your host runs (make, npm scripts, git hooks,"
       echo "   direnv, CI). Review them before you run anything from this project:"
       printf '%s\n' "$changes" | awk -F'\t' '{ printf "     %-8s %s\n", $2, $1 }'
+      if printf '%s\n' "$changes" | grep -qE '(^|/)\.git/(commondir|config\.worktree)'$'\t'; then
+        echo "   .git/commondir and .git/config.worktree change where git on your host reads"
+        echo "   its config and hooks from: look at them before you run git in this project."
+      fi
     } >&2
   fi
   if [ -n "${JAIL_SNAPSHOT_FILE:-}" ]; then
