@@ -175,6 +175,15 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
   not podman_ran
 }
 
+@test "allowlist: a JAIL_ALLOWLIST of more than one line is refused, so no line reaches the filter unchecked" {
+  JAIL_ALLOWLIST="example.com
+com" launch_jailed
+  [ "$status" -eq 1 ]
+  contains "$output" "the allowlist is one line of domains separated by spaces"
+  not grep -q '^create ' "$STUB_LOG"
+  not podman_ran
+}
+
 @test "allowlist: the dependency cache joins the network of the project's proxy, on the first launch there" {
   echo 'allowlist = gitlab.example.com' > "$PROFILE"
   export STUB_CACHE_RUNNING=true

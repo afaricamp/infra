@@ -39,10 +39,13 @@ fi
 # A project with its own allowlist (in its profile, or JAIL_ALLOWLIST) goes
 # through its own proxy, created or started here when needed, and runs on that
 # proxy's own internal network (see "Per-project allowlist" in common.sh).
-# So does every jail that uses the API key proxy. JAIL_PROXY and
+# So does every jail that uses the API key proxy, and every other agent's,
+# even when its list is empty: it never shares Claude's proxy. JAIL_PROXY and
 # JAIL_PROXY_NET then name those.
 JAIL_PROXY_NET="$JAIL_NET_INTERNAL"
-[ -z "$JAIL_ALLOWLIST_FILTER$JAIL_USE_AUTH" ] || jail_project_proxy
+if [ -n "$JAIL_ALLOWLIST_FILTER$JAIL_USE_AUTH" ] || [ "$JAIL_AGENT" != claude ]; then
+  jail_project_proxy
+fi
 
 # Make sure the proxy is actually RUNNING, not just present: the container
 # survives a reboot in the stopped state, and then Claude would start and fail

@@ -252,9 +252,15 @@ build-agent: ## Build another agent's jail image. Usage: make build-agent AGENT=
 agent-env: ## A private file for another agent's API key. Usage: make agent-env AGENT=<name>
 	@agent=$(call shquote,AGENT); \
 	 case "$$agent" in ''|*[!a-z0-9-]*|-*|*-) echo "ERROR: AGENT missing or not an agent name. Usage: make agent-env AGENT=<name>"; exit 1;; esac; \
+	 if [ ! -f "$(JAIL_AGENTS_DIR)/$$agent/agent.conf" ]; then \
+	   echo "ERROR: there is no agent '$$agent' in $(JAIL_AGENTS_DIR). Available: $(AGENT_NAMES)"; exit 1; \
+	 fi; \
 	 dir="$(JAIL_AGENT_ENV_DIR)"; file="$$dir/$$agent.env"; \
-	 case "$$(cd "$$(dirname "$$dir")" 2>/dev/null && pwd -P)/$$(basename "$$dir")/" in "$$(cd "$(DEV_PROJECTS)" 2>/dev/null && pwd -P)"/*) \
-	   echo "ERROR: $$dir is inside DEV_PROJECTS, where the jails can read it"; exit 1;; esac; \
+	 real="$$(cd "$$dir" 2>/dev/null && pwd -P)" || real="$$(cd "$$(dirname "$$dir")" 2>/dev/null && pwd -P)/$$(basename "$$dir")"; \
+	 projects="$$(cd "$(DEV_PROJECTS)" 2>/dev/null && pwd -P)"; \
+	 if [ -n "$$projects" ]; then \
+	   case "$$real/" in "$$projects"/*) echo "ERROR: $$dir is inside DEV_PROJECTS, where the jails can read it"; exit 1;; esac; \
+	 fi; \
 	 (umask 077 && mkdir -p "$$dir"); \
 	 if [ -e "$$file" ]; then chmod 600 "$$file"; echo "OK: $$file already exists, kept (mode 600)."; \
 	 elif [ -f "$(JAIL_AGENTS_DIR)/$$agent/env.example" ]; then \
@@ -375,14 +381,23 @@ devcontainer: ## Copy a devcontainer into a project. Usage: make devcontainer PR
 	@project=$(call shquote,PROJECT); type=$(call shquote,TYPE); force=$(call shquote,FORCE); \
 	 if [ -z "$$project" ]; then echo "ERROR: PROJECT missing. Usage: make devcontainer PROJECT=/path TYPE=<$(shell echo '$(DC_TYPES)' | tr ' ' '|')>"; exit 1; fi; \
 	 if [ -z "$$type" ]; then echo "ERROR: TYPE missing. Available: $(DC_TYPES)"; exit 1; fi; \
+	 case "$$type" in *[!a-z0-9-]*) echo "ERROR: unknown TYPE '$$type'. Available: $(DC_TYPES)"; exit 1;; esac; \
 	 case " $(DC_TYPES) " in *" $$type "*) ;; *) echo "ERROR: unknown TYPE '$$type'. Available: $(DC_TYPES)"; exit 1;; esac; \
 	 case "$$project" in "~"/*) project="$$HOME/$${project#\~/}";; esac; \
-	 if [ -e "$$project/.devcontainer/devcontainer.json" ] && [ "$$force" != "1" ]; then \
-	   echo "ERROR: $$project/.devcontainer/devcontainer.json already exists. Overwrite it with FORCE=1"; exit 1; \
+	 dir="$$project/.devcontainer"; json="$$dir/devcontainer.json"; \
+	 for p in "$$dir" "$$json"; do \
+	   if [ -L "$$p" ]; then echo "ERROR: $$p is a symlink, which can lead out of the project. Remove it, then run this again."; exit 1; fi; \
+	 done; \
+	 if [ -e "$$json" ] && [ ! -f "$$json" ]; then echo "ERROR: $$json is not a regular file."; exit 1; fi; \
+	 if [ -e "$$json" ] && [ "$$force" != "1" ]; then \
+	   echo "ERROR: $$json already exists. Overwrite it with FORCE=1"; exit 1; \
 	 fi; \
-	 mkdir -p "$$project/.devcontainer"; \
-	 cp "$(DEVCONTAINERS)/$$type/devcontainer.json" "$$project/.devcontainer/devcontainer.json"; \
-	 echo "OK: '$$type' devcontainer copied to $$project/.devcontainer/devcontainer.json"; \
+	 mkdir -p "$$dir" || exit 1; \
+	 tmp="$$(mktemp "$$dir/.devcontainer.json.XXXXXX")" || exit 1; \
+	 if ! { cp "$(DEVCONTAINERS)/$$type/devcontainer.json" "$$tmp" && chmod 644 "$$tmp" && mv -f "$$tmp" "$$json"; }; then \
+	   rm -f "$$tmp"; echo "ERROR: could not write $$json."; exit 1; \
+	 fi; \
+	 echo "OK: '$$type' devcontainer copied to $$json"; \
 	 DEV_PROJECTS="$(DEV_PROJECTS)" JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" "$(CLAUDE_JAIL)/secrets.sh" link "$$project"
 
 # Local notes for AI sessions: the README is committed, everything else in the
@@ -393,17 +408,27 @@ ai-sessions: ## Add .ai-sessions/ to a project. Usage: make ai-sessions PROJECT=
 	 if [ -z "$$project" ]; then echo "ERROR: PROJECT missing. Usage: make ai-sessions PROJECT=/path"; exit 1; fi; \
 	 case "$$project" in "~"/*) project="$$HOME/$${project#\~/}";; esac; \
 	 if [ ! -d "$$project" ]; then echo "ERROR: $$project is not a directory"; exit 1; fi; \
-	 mkdir -p "$$project/.ai-sessions"; \
-	 if [ -e "$$project/.ai-sessions/README.md" ] && [ "$$force" != "1" ]; then \
-	   echo "OK: $$project/.ai-sessions/README.md already exists, kept (FORCE=1 replaces it)"; \
+	 dir="$$project/.ai-sessions"; readme="$$dir/README.md"; gi="$$project/.gitignore"; \
+	 for p in "$$dir" "$$readme"; do \
+	   if [ -L "$$p" ]; then echo "ERROR: $$p is a symlink, which can lead out of the project. Remove it, then run this again."; exit 1; fi; \
+	 done; \
+	 if [ -e "$$readme" ] && [ ! -f "$$readme" ]; then echo "ERROR: $$readme is not a regular file."; exit 1; fi; \
+	 mkdir -p "$$dir" || exit 1; \
+	 if [ -e "$$readme" ] && [ "$$force" != "1" ]; then \
+	   echo "OK: $$readme already exists, kept (FORCE=1 replaces it)"; \
 	 else \
-	   cp "$(AI_SESSIONS_TEMPLATE)" "$$project/.ai-sessions/README.md"; \
+	   tmp="$$(mktemp "$$dir/.README.md.XXXXXX")" || exit 1; \
+	   if ! { cp "$(AI_SESSIONS_TEMPLATE)" "$$tmp" && chmod 644 "$$tmp" && mv -f "$$tmp" "$$readme"; }; then \
+	     rm -f "$$tmp"; echo "ERROR: could not write $$readme."; exit 1; \
+	   fi; \
 	   echo "OK: .ai-sessions/README.md copied to $$project"; \
 	 fi; \
-	 gi="$$project/.gitignore"; \
-	 if ! grep -qxF '.ai-sessions/*' "$$gi" 2>/dev/null; then \
+	 if [ -L "$$gi" ] || { [ -e "$$gi" ] && [ ! -f "$$gi" ]; }; then \
+	   echo "NOTE: $$gi is a symlink or not a regular file: left alone. Add these lines to the project's .gitignore yourself:"; \
+	   printf '  %s\n' '.ai-sessions/*' '!.ai-sessions/README.md'; \
+	 elif ! grep -qxF '.ai-sessions/*' "$$gi" 2>/dev/null; then \
 	   if [ -s "$$gi" ] && [ -n "$$(tail -c 1 "$$gi")" ]; then echo >> "$$gi"; fi; \
-	   printf '%s\n' '# Local AI session notes (see .ai-sessions/README.md)' '.ai-sessions/*' '!.ai-sessions/README.md' >> "$$gi"; \
+	   printf '%s\n' '# Local AI session notes (see .ai-sessions/README.md)' '.ai-sessions/*' '!.ai-sessions/README.md' >> "$$gi" || exit 1; \
 	   echo "OK: .ai-sessions/ ignored in $$gi (except its README)"; \
 	 fi
 

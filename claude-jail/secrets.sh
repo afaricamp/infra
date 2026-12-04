@@ -46,10 +46,18 @@ secrets_file() {
 # DIR/.devcontainer/devcontainer.json, written relative to ${localEnv:HOME}
 # when it is under $HOME, so the file in the project names no user.
 link_devcontainer() {
-  local json="$1/.devcontainer/devcontainer.json" path="$2" arg
+  local dir="$1/.devcontainer" json="$1/.devcontainer/devcontainer.json" path="$2" arg tmp
   case "$path" in *'"'*|*\\*) jail_die "the path $path cannot go into JSON as it is." ;; esac
   case "$path" in "$HOME"/*) path="\${localEnv:HOME}/${path#"$HOME"/}" ;; esac
   arg="--env-file=$path"
+  # The project is what a jail left: never read or write through a symlink
+  # there (it could lead out of the project), and write a new file next to
+  # the old one, then rename it over it, rather than to a name it could
+  # have prepared.
+  if [ -L "$dir" ] || [ -L "$json" ] || { [ -e "$json" ] && [ ! -f "$json" ]; }; then
+    echo "NOTE: $json is a symlink, or not a regular file: left alone. Add this to its runArgs yourself: \"$arg\""
+    return 0
+  fi
   if [ ! -f "$json" ]; then
     echo "NOTE: $1 has no .devcontainer/devcontainer.json yet: 'make devcontainer' adds the line when it copies one."
     return 0
@@ -66,14 +74,18 @@ link_devcontainer() {
     echo "NOTE: no '\"runArgs\": [' line in $json. Add this to its runArgs yourself: \"$arg\""
     return 0
   fi
-  awk -v arg="$arg" '
+  tmp="$(mktemp "$dir/.devcontainer.json.XXXXXX")" || jail_die "could not write a temporary file in $dir."
+  if ! { awk -v arg="$arg" '
     { print }
     !done && /^[[:space:]]*"runArgs"[[:space:]]*:[[:space:]]*\[[[:space:]]*$/ {
       print "    // This project'\''s secrets, kept on the host (make secrets). The Claude"
       print "    // jail never gets them."
       printf "    \"%s\",\n", arg
       done = 1
-    }' "$json" > "$json.tmp" && mv "$json.tmp" "$json"
+    }' "$json" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$json"; }; then
+    rm -f -- "$tmp"
+    jail_die "could not update $json."
+  fi
   echo "OK: $json loads it now (--env-file). Rebuild the dev container to pick it up."
 }
 
@@ -83,7 +95,7 @@ project_of() {
   local here projects
   [ -n "${DEV_PROJECTS:-}" ] && [ -d "$1" ] || return 0
   here="$(cd "$1" && pwd -P)"
-  projects="$(readlink -f "$DEV_PROJECTS")"
+  projects="$(readlink -f "$DEV_PROJECTS" 2>/dev/null)" || return 0
   case "$here/" in "$projects"/?*) printf '%s\n' "${here#"$projects"/}" ;; esac
 }
 

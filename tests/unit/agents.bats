@@ -136,6 +136,18 @@ define() {
   not grep -q anthropic "$STUB_LOG.cp"
 }
 
+@test "agent: jailed, an agent whose allowlist names no host still gets a proxy of its own, not Claude's" {
+  printf '%s\n' '# hosts come from each project' > "$JAIL_AGENTS_DIR/tool/allowlist"
+  JAIL_AGENT=tool launch_jailed
+  echo "$output"
+  [ "$status" -eq 0 ]
+  local name; name="$(sed -nE 's/^Proxy: (claude-proxy-[0-9a-f]{12}), .*/\1/p' <<<"$output")"
+  [ -n "$name" ]
+  has_pair "$(run_args)" --network "jail-internal-${name##*-}"
+  not has_pair "$(run_args)" --network jail-internal
+  [ -z "$(grep -v '^#' "$STUB_LOG.cp")" ]
+}
+
 @test "agent: its key file goes to its jail, and only when it is private and outside the projects" {
   mkdir -p "$JAIL_AGENT_ENV_DIR"
   (umask 077 && echo 'API_KEY=not-printed' > "$JAIL_AGENT_ENV_DIR/tool.env")
@@ -226,6 +238,22 @@ define() {
     run zsh -c 'source "$1" && agent-jail aider --version' _ "$REPO/dev.sh"
     contains "$output" "jail aider --version"
   fi
+}
+
+@test "make agent-env: an agent that does not exist is refused; a projects folder not made yet is no reason to refuse" {
+  run make_repo agent-env AGENT=nope
+  [ "$status" -ne 0 ]
+  contains "$output" "there is no agent 'nope'"
+  [ ! -e "$JAIL_AGENT_ENV_DIR/nope.env" ]
+  # Claude has its own login, or make claude-auth: no file of its own here.
+  run make_repo agent-env AGENT=claude
+  [ "$status" -ne 0 ]
+  [ ! -e "$JAIL_AGENT_ENV_DIR/claude.env" ]
+
+  run make_repo agent-env AGENT=tool DEV_PROJECTS="$BATS_TEST_TMPDIR/not-made-yet"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ -f "$JAIL_AGENT_ENV_DIR/tool.env" ]
 }
 
 @test "make agent-env: starts from the agent's env.example when it has one" {
