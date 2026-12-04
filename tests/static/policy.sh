@@ -25,7 +25,7 @@ done
 # spoofed by a registry earlier in the search list. And pinned: a tag can be
 # moved to other content, a digest cannot. 'name:tag@sha256:<index digest>',
 # the tag kept so that readers and 'make bump-images' know what it is.
-CONTAINERFILES=(claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy claude-jail/egress-hardening/Containerfile.cache devcontainers/*/Containerfile mcp/*/Containerfile agents/*/Containerfile tests/Containerfile tests/integration/fixtures/mcp/*/Containerfile tests/integration/fixtures/agents/*/Containerfile)
+CONTAINERFILES=(claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.* devcontainers/*/Containerfile mcp/*/Containerfile agents/*/Containerfile tests/Containerfile tests/integration/fixtures/mcp/*/Containerfile tests/integration/fixtures/agents/*/Containerfile)
 pinned() { [[ $1 =~ ^[^@]+:[^/@]+@sha256:[0-9a-f]{64}$ ]]; }
 # image_policy WHAT IMAGE
 image_policy() {
@@ -213,6 +213,26 @@ for f in devcontainers/*/devcontainer.json; do
   else
     ok "$f onCreateCommand installs nothing"
   fi
+done
+
+# Workflows: every action pinned to a full commit SHA (a tag can be moved to
+# other code), and actions/checkout never leaves the token in .git/config.
+while IFS= read -r line; do
+  file="${line%%:*}"
+  ref="$(printf '%s\n' "${line#*:}" | sed -E 's/.*uses:[[:space:]]*([^[:space:]#]+).*/\1/')"
+  case "$ref" in
+    ./*) ok "uses $ref (local action)" ;;
+    *) if printf '%s\n' "${ref##*@}" | grep -qE '^[0-9a-f]{40}$'; then
+         ok "uses $ref ($file)"
+       else
+         bad "uses $ref is not pinned to a commit SHA ($file)"
+       fi ;;
+  esac
+done < <(grep -H -E '^[[:space:]]*(-[[:space:]]*)?uses:' .github/workflows/*.yml)
+for f in .github/workflows/*.yml; do
+  checkouts="$(grep -c 'uses: actions/checkout@' "$f" || true)"
+  persist="$(grep -c 'persist-credentials: false' "$f" || true)"
+  check "$f: every checkout sets persist-credentials: false ($persist/$checkouts)" [ "$checkouts" -eq "$persist" ]
 done
 
 # The devkit plugin follows devkit/README.md: names, descriptions, no fields
