@@ -130,6 +130,46 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
   not podman_ran
 }
 
+@test "allowlist: a running proxy that is not on its network yet is waited for" {
+  echo 'allowlist = gitlab.example.com' > "$PROFILE"
+  launch_jailed
+  local name; name="$(proxy_name)"
+
+  # Another launch started it, and connects it after two looks.
+  export STUB_LOG="$BATS_TEST_TMPDIR/podman2.log" STUB_PROJECT_PROXIES="$name"
+  export STUB_PROJECT_PROXY_IP_AFTER=2 JAIL_PROXY_WAIT_TRIES=3
+  launch_jailed
+  echo "$output"
+  [ "$status" -eq 0 ]
+  has_pair "$(run_args)" --add-host "$name:10.89.0.4"
+
+  # It never gets there: the advice is about this proxy, not 'make egress'.
+  export STUB_LOG="$BATS_TEST_TMPDIR/podman3.log" STUB_PROJECT_PROXY_IP=
+  launch_jailed
+  [ "$status" -eq 1 ]
+  contains "$output" "the proxy $name runs but is not on its network, jail-internal-${name##*-}"
+  contains "$output" "make egress-prune"
+  not podman_ran
+}
+
+@test "allowlist: a proxy pruned while the snapshot is taken stops the launch, instead of a jail with no way out" {
+  echo 'allowlist = gitlab.example.com' > "$PROFILE"
+  launch_jailed
+  [ "$status" -eq 0 ]
+  local name; name="$(proxy_name)"
+  rm "$STUB_LOG.run"
+
+  # 'make egress-prune' in another terminal, during the tar.
+  mkdir "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\npodman rm -f %s\nexec %s "$@"\n' "$name" "$(command -v tar)" > "$BATS_TEST_TMPDIR/bin/tar"
+  chmod +x "$BATS_TEST_TMPDIR/bin/tar"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" JAIL_SNAPSHOT=on launch_jailed
+  echo "$output"
+  [ "$status" -eq 1 ]
+  contains "$output" "the proxy '$name' was removed or replaced while this launch was getting ready"
+  not podman_ran
+}
+
 @test "allowlist: without the image or the networks of 'make egress', it says so and creates nothing" {
   echo 'allowlist = gitlab.example.com' > "$PROFILE"
   export STUB_NETWORKS="jail-internal"

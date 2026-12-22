@@ -122,6 +122,14 @@ fi
 # Report the host-run files Claude changed, when the container exits.
 jail_watch_start
 
+# The snapshot can take a while, and until the jail runs 'make egress-prune'
+# and 'make egress' cannot see that it needs this proxy. Gone, or back with
+# another address, it would leave the jail with no way out: stop instead.
+if [ "$(jail_ip_on "$JAIL_PROXY_NET" "$JAIL_PROXY")" != "$PROXY_IP" ]; then
+  jail_die "the proxy '$JAIL_PROXY' was removed or replaced while this launch was getting ready" \
+    "('make egress' or 'make egress-prune' in another terminal?). Launch again."
+fi
+
 # Arguments are handed to claude: 'claude-jailed --resume', 'claude-jailed -p ...',
 # after the MCP servers' --mcp-config and the API key proxy's --settings, if any.
 # The label tells 'make egress-prune' which proxy this jail is using.

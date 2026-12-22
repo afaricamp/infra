@@ -110,6 +110,56 @@ only_snapshot() { find "$SNAPS" -maxdepth 1 -name '*.tar.gz'; }
   not podman_ran
 }
 
+# fake_tar BODY: a tar first on PATH; BODY runs with the real one in $real.
+fake_tar() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  REAL_TAR="${REAL_TAR:-$(command -v tar)}"   # before the fake one is on PATH
+  printf '#!/bin/bash\nreal=%s\n%s\n' "$REAL_TAR" "$1" > "$BATS_TEST_TMPDIR/bin/tar"
+  chmod +x "$BATS_TEST_TMPDIR/bin/tar"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+@test "snapshot: an interrupted launch leaves no partial file, and one left long ago is removed" {
+  export PIDFILE="$BATS_TEST_TMPDIR/pid"
+  fake_tar 'echo half > "$2"; kill -TERM "$(cat "$PIDFILE")"'
+  JAIL_SNAPSHOT=on run bash -c 'cd "$1" && echo $$ > "$PIDFILE" && exec "$2"' _ "$PROJ" "$REPO/claude-jail/launch_claude.sh"
+  [ "$status" -ne 0 ]
+  not podman_ran
+  [ -d "$SNAPS" ]
+  [ -z "$(ls -A "$SNAPS")" ]
+
+  # An old one (also as older versions named it) goes; a recent one may be
+  # another launch still writing.
+  fake_tar 'exec "$real" "$@"'
+  : > "$SNAPS/20200101-000000.tar.gz.part"
+  : > "$SNAPS/20200101-000000.tar.gz.part.abcdef"
+  touch -t 202001010000 "$SNAPS"/20200101-*
+  : > "$SNAPS/20260101-000000.tar.gz.part.ghijkl"
+  JAIL_SNAPSHOT=on launch
+  [ "$status" -eq 0 ]
+  [ "$(cd "$SNAPS" && echo *.part*)" = 20260101-000000.tar.gz.part.ghijkl ]
+}
+
+@test "snapshot: two launches in the same second write to different files, and both are kept" {
+  mkdir "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho 20261222-120000\n' > "$BATS_TEST_TMPDIR/bin/date"
+  chmod +x "$BATS_TEST_TMPDIR/bin/date"
+  # While the first one's tar runs, a second launch takes its own snapshot.
+  fake_tar 'if [ -z "${NESTED:-}" ]; then
+  echo one > f.txt; "$real" "$@" || exit
+  echo two > f.txt
+  NESTED=1 "$LAUNCHER" >/dev/null 2>&1
+else exec "$real" "$@"; fi'
+  export LAUNCHER="$REPO/claude-jail/launch_claude.sh"
+  JAIL_SNAPSHOT=on launch
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(find "$SNAPS" -type f | wc -l | tr -d ' ')" -eq 2 ]
+  local f all=""
+  for f in "$SNAPS"/*.tar.gz; do all="$all $("$REAL_TAR" -xzOf "$f" ./f.txt)"; done
+  [ "$(tr ' ' '\n' <<<"$all" | sort | xargs)" = "one two" ]
+}
+
 # --- make snapshots, make restore-snapshot --------------------------------------------
 
 # session: a snapshot of the project as it is, then the jail changes it.
@@ -241,12 +291,34 @@ $rel/vendor"
   echo two > "$PROJ/f.txt"
   STUB_PROJECTS_IN_USE="$PROJ" run make_repo restore-snapshot PROJECT="$PROJ"
   [ "$status" -ne 0 ]
-  contains "$output" "a Claude jail is running on this project."
+  contains "$output" "a Claude jail is running on this project ($PROJ)."
   STUB_DEVCONTAINERS="$PROJ" run make_repo restore-snapshot PROJECT="$PROJ"
   [ "$status" -ne 0 ]
-  contains "$output" "a dev container is running on this project."
+  contains "$output" "a dev container is running on this project ($PROJ)."
   [ "$(cat "$PROJ/f.txt")" = two ]
   [ -z "$(find "$SNAPS" -maxdepth 1 -name 'replaced-*')" ]
+}
+
+@test "make restore-snapshot: refused too while one runs on a folder inside the project, or on one that contains it" {
+  mkdir -p "$PROJ/api"
+  echo one > "$PROJ/f.txt"
+  session
+  ln -s "$PROJ" "$BATS_TEST_TMPDIR/link"
+  local used
+  for used in "$PROJ/api" "$DEV_PROJECTS" "$BATS_TEST_TMPDIR/link/api"; do
+    STUB_PROJECTS_IN_USE="$DEV_PROJECTS/other
+$used" run make_repo restore-snapshot PROJECT="$PROJ"
+    [ "$status" -ne 0 ] || { echo "accepted a jail on $used" >&2; false; }
+    contains "$output" "a Claude jail is running on this project ($used)."
+    STUB_DEVCONTAINERS="$used" run make_repo restore-snapshot PROJECT="$PROJ"
+    [ "$status" -ne 0 ] || { echo "accepted a dev container on $used" >&2; false; }
+    contains "$output" "a dev container is running on this project ($used)."
+  done
+  # A neighbour, also one whose name starts the same, does not matter.
+  STUB_PROJECTS_IN_USE="$PROJ-two" STUB_DEVCONTAINERS="$DEV_PROJECTS/other" \
+    run make_repo restore-snapshot PROJECT="$PROJ"
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 @test "make restore-snapshot: a nested project, and PROJECT must be one" {

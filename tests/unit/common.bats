@@ -289,6 +289,21 @@ flags() {
   done
 }
 
+@test "project: a path with a colon in its name goes through --mount, which -v cannot express" {
+  mkdir -p "$PROJ/a:b/.devcontainer" "$PROJ/c:d,\"e/.devcontainer" "$PROJ/api/.devcontainer"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  local in=/home/claudeuser/project
+  has_pair "$output" --mount "type=bind,\"src=$PROJ/a:b\",\"dst=$in/a:b\""
+  has_pair "$output" --mount "type=bind,\"src=$PROJ/a:b/.devcontainer\",\"dst=$in/a:b/.devcontainer\",ro=true"
+  # A field is quoted, and a quote in it doubled.
+  has_pair "$output" --mount "type=bind,\"src=$PROJ/c:d,\"\"e/.devcontainer\",\"dst=$in/c:d,\"\"e/.devcontainer\",ro=true"
+  # The rest as always.
+  has_pair "$output" -v "$PROJ:$in:z"
+  has_pair "$output" -v "$PROJ/api/.devcontainer:$in/api/.devcontainer:ro"
+  not grep -q "^$PROJ/[ac]:" <<<"$output"
+}
+
 @test "project: every folder above a read-only path is mounted onto itself first, so it cannot be renamed" {
   mkdir -p "$PROJ/.git/hooks" "$PROJ/.claude" "$PROJ/apps/web/.devcontainer" "$PROJ/.git/modules/libs/hooks"
   touch "$PROJ/.git/config" "$PROJ/.claude/settings.json" "$PROJ/.git/modules/libs/config"
