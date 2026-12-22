@@ -63,8 +63,16 @@ restore() { run make --no-print-directory -s -C "$REPO" restore-snapshot PROJECT
   restore
   echo "$output"
   [ "$status" -ne 0 ]
-  contains "$output" "a Claude jail is running on this project."
+  contains "$output" "a Claude jail is running on this project ($PROJ)."
   [ -f "$PROJ/a.txt" ]
+
+  # The same for a project inside the folder the jail is on.
+  mkdir -p "$PROJ/api" "$JAIL_SNAPSHOTS_DIR/svc/api"
+  tar -czf "$JAIL_SNAPSHOTS_DIR/svc/api/20260101-000000.tar.gz" -C "$PROJ/api" .
+  run make --no-print-directory -s -C "$REPO" restore-snapshot PROJECT="$PROJ/api" DEV_PROJECTS="$DEV_PROJECTS"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  contains "$output" "a Claude jail is running on this project ($PROJ)."
 
   podman ps -q --filter "label=dev-infra.project=$PROJ" | xargs podman stop -t 1 >/dev/null
   wait "$jail_pid" || true

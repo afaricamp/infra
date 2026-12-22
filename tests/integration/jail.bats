@@ -111,6 +111,17 @@ setup() {
   [ "$(cat "$PROJ/api/main.go")" = x ]
 }
 
+@test "a folder with a colon in its name does not stop the launch, and its .devcontainer is read-only" {
+  mkdir -p "$PROJ/a:b,\"c/.devcontainer"
+  echo '{}' > "$PROJ/a:b,\"c/.devcontainer/devcontainer.json"
+  jail sh -c 'cd a:b* && echo x > ok.txt; echo x > .devcontainer/devcontainer.json; mv "../$(basename "$PWD")" ../gone; true'
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PROJ/a:b,\"c/ok.txt")" = x ]
+  [ "$(cat "$PROJ/a:b,\"c/.devcontainer/devcontainer.json")" = '{}' ]
+  [ ! -e "$PROJ/gone" ]
+}
+
 @test "a read-only path that is a symlink: the jail starts, nothing outside comes in, the inside target is read-only" {
   # Left by Claude in an earlier session: .idea -> another project, and
   # .vscode -> a folder of this one. Before, crun refused to start the jail

@@ -11,8 +11,9 @@
 # are moved over from the project as it is now, and then the two are
 # swapped. The project as it was just before goes to the snapshots folder,
 # as replaced-<date>-<time>, for you to look at or delete.
-# It refuses while a Claude jail, or a dev container labelled with the
-# project's folder, runs on it: the swap would leave it on the old files.
+# It refuses while a Claude jail or a dev container runs on the project, on a
+# folder inside it or on one that contains it (acme, for acme/api): the swap
+# would leave it on the old files.
 # =============================================================================
 set -euo pipefail
 
@@ -49,6 +50,23 @@ restored_place() {
   printf '%s\n' "$cur"
 }
 
+# in_use LABEL: the folder of a running container that shares files with the
+# current project: the one in its LABEL is the project, is inside it, or
+# contains it. Nothing when there is none.
+in_use() {
+  local here ids=() dir real
+  here="$(pwd -P)"
+  while IFS= read -r dir; do ids+=("$dir"); done < <(podman ps -q --filter "label=$1" 2>/dev/null)
+  [ "${#ids[@]}" -gt 0 ] || return 0
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    # The IDE writes the path as it was opened, maybe through a symlink.
+    real="$(jail_realpath "$dir")"
+    case "$here/" in "${real%/}"/*) printf '%s\n' "$dir"; return 0 ;; esac
+    case "$real/" in "$here"/*) printf '%s\n' "$dir"; return 0 ;; esac
+  done < <(podman container inspect -f "{{index .Config.Labels \"$1\"}}" "${ids[@]}" 2>/dev/null)
+}
+
 cmd_list() {
   local dir f first=1
   in_project "$1"
@@ -64,7 +82,7 @@ cmd_list() {
 }
 
 cmd_restore() {
-  local here parent base dir file name new kept p rel e excludes dest
+  local here parent base dir file name new kept p rel e excludes dest used
   in_project "$1"
   here="$(pwd -P)"
   dir="$(jail_snapshot_dir)" || exit 1
@@ -80,11 +98,13 @@ cmd_restore() {
       "'snapshot = on' in its profile takes one at each launch."
   fi
 
-  if [ -n "$(podman ps -q --filter "label=dev-infra.project=$here" 2>/dev/null)" ]; then
-    jail_die "a Claude jail is running on this project." "Let it finish (or stop it), then restore."
+  used="$(in_use dev-infra.project)"
+  if [ -n "$used" ]; then
+    jail_die "a Claude jail is running on this project ($used)." "Let it finish (or stop it), then restore."
   fi
-  if [ -n "$(podman ps -q --filter "label=devcontainer.local_folder=$here" 2>/dev/null)" ]; then
-    jail_die "a dev container is running on this project." "Stop it first: it would stay on the old files."
+  used="$(in_use devcontainer.local_folder)"
+  if [ -n "$used" ]; then
+    jail_die "a dev container is running on this project ($used)." "Stop it first: it would stay on the old files."
   fi
 
   cd /

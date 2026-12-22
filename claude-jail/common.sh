@@ -495,6 +495,22 @@ jail_ro_scan() {
              \( -name .devcontainer -o -name .git \) -print -prune 2>/dev/null)
 }
 
+# jail_bind SRC DST [OPTION]: add a bind mount to JAIL_PROJECT_FLAGS. OPTION is
+# ro (read-only) or z (shared SELinux label). -v splits its value at every
+# colon and cannot escape one, so a folder called 'a:b' in the project would
+# stop every launch: those paths go through --mount, whose value is a CSV
+# record (each field in double quotes, a quote in it doubled).
+jail_bind() {
+  local src="$1" dst="$2" opt="${3:-}" q='"'
+  case "$src$dst" in
+    *:*)
+      src="${src//$q/$q$q}" dst="${dst//$q/$q$q}"
+      case "$opt" in ro) opt=",ro=true" ;; z) opt=",relabel=shared" ;; esac
+      JAIL_PROJECT_FLAGS+=(--mount "type=bind,${q}src=$src$q,${q}dst=$dst$q$opt") ;;
+    *) JAIL_PROJECT_FLAGS+=(-v "$src:$dst${opt:+:$opt}") ;;
+  esac
+}
+
 # jail_ro_mounts: JAIL_PROJECT_FLAGS gets each folder above a read-only path
 # mounted onto itself, read-write and shallowest first, then the read-only
 # paths. A folder that is a mount point cannot be renamed or removed, so the
@@ -519,12 +535,12 @@ jail_ro_mounts() {
       done
       [ "$skip" = 1 ] && continue
       pinned+=("$up")
-      JAIL_PROJECT_FLAGS+=(-v "$here/$up":"$JAIL_HOME/project/$up")
+      jail_bind "$here/$up" "$JAIL_HOME/project/$up"
     done
   done
   [ "${#ro_rels[@]}" -gt 0 ] || return 0
   for i in "${!ro_rels[@]}"; do
-    JAIL_PROJECT_FLAGS+=(-v "${ro_reals[$i]}":"$JAIL_HOME/project/${ro_rels[$i]}":ro)
+    jail_bind "${ro_reals[$i]}" "$JAIL_HOME/project/${ro_rels[$i]}" ro
   done
 }
 
@@ -532,7 +548,8 @@ jail_project_flags() {
   local here p ro_rels=() ro_reals=()
   here="$(pwd -P)"
   # The label tells 'make restore-snapshot' a jail is using this project.
-  JAIL_PROJECT_FLAGS=(-v "$here":"$JAIL_HOME/project":z --label "dev-infra.project=$here")
+  JAIL_PROJECT_FLAGS=(--label "dev-infra.project=$here")
+  jail_bind "$here" "$JAIL_HOME/project" z
   JAIL_WATCH_MORE=()
   for p in $JAIL_RO_PATHS; do jail_ro_add "$p"; done
   case "$JAIL_RO_NESTED_DEPTH" in
@@ -769,7 +786,11 @@ jail_snapshot_dir() {
 
 # jail_snapshot_take: save the current project (see above), drop the oldest
 # beyond JAIL_SNAPSHOT_KEEP, and set JAIL_SNAPSHOT_FILE and
-# JAIL_SNAPSHOT_PROJECT for the report at exit.
+# JAIL_SNAPSHOT_PROJECT for the report at exit. tar writes to a file of its
+# own (.part.<random>), which gets the snapshot's name once it is complete:
+# two launches in the same second do not write to the same one, and an
+# interrupted launch (Ctrl-C) removes it. One that could not (the machine
+# went down) is removed by a later launch, when it is over a day old.
 jail_snapshot_take() {
   local here dir name file e old count args=()
   here="$(pwd -P)"
@@ -780,17 +801,23 @@ jail_snapshot_take() {
   (umask 077 && mkdir -p "$dir") || jail_die "could not create the snapshots folder $dir."
   chmod go-rwx "$JAIL_SNAPSHOTS_DIR" 2>/dev/null || true
   name="$(date +%Y%m%d-%H%M%S)"
-  [ ! -e "$dir/$name.tar.gz" ] || name="$name-$$"
-  file="$dir/$name.tar.gz"
+  # A global: the trap runs after this function's locals are gone.
+  JAIL_SNAPSHOT_PART="$(mktemp "$dir/$name.tar.gz.part.XXXXXX")" ||
+    jail_die "could not write to the snapshots folder $dir."
+  trap 'rm -f -- "$JAIL_SNAPSHOT_PART"' EXIT
   # read -a: no glob expansion of an exclude pattern here.
   read -r -a e <<<"$JAIL_SNAPSHOT_EXCLUDE"
   for old in ${e[@]+"${e[@]}"}; do args+=("--exclude=$old"); done
-  if ! (umask 077 && tar -czf "$file.part" ${args[@]+"${args[@]}"} -C "$here" .); then
-    rm -f -- "$file.part"
+  if ! (umask 077 && tar -czf "$JAIL_SNAPSHOT_PART" ${args[@]+"${args[@]}"} -C "$here" .); then
     jail_die "could not save a snapshot of the project (see the tar error above)." \
       "Turn snapshots off for this launch with JAIL_SNAPSHOT=off."
   fi
-  mv -f -- "$file.part" "$file"
+  # Another launch of the same second may have taken the name by now.
+  [ ! -e "$dir/$name.tar.gz" ] || name="$name-$$"
+  file="$dir/$name.tar.gz"
+  mv -f -- "$JAIL_SNAPSHOT_PART" "$file"
+  trap - EXIT
+  find "$dir" -maxdepth 1 -type f -name '*.tar.gz.part*' -mtime +1 -exec rm -f -- {} +
   # Names sort by date: keep the newest JAIL_SNAPSHOT_KEEP.
   count=0
   while IFS= read -r old; do
@@ -1220,6 +1247,15 @@ jail_project_proxy() {
       podman start "$name" >/dev/null ||
         jail_die "could not start the proxy $name." "Remove it with 'make egress-prune', then launch again." ;;
   esac
+  # Running, but the launch that started it connects it to its network a
+  # moment later: wait for that too.
+  while [ -z "$(jail_ip_on "$net" "$name")" ]; do
+    [ "$tries" -gt 0 ] ||
+      jail_die "the proxy $name runs but is not on its network, $net (a launch stopped halfway?)." \
+        "Remove it with 'make egress-prune', then launch again."
+    tries=$((tries - 1))
+    sleep 0.5
+  done
   # shellcheck disable=SC2034  # used by launch_claude_jailed.sh
   JAIL_PROXY="$name" JAIL_PROXY_NET="$net"
   printf 'Proxy: %s, for this allowlist: %s (make egress-log JAIL_PROXY=%s)\n' \

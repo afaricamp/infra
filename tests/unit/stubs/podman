@@ -48,6 +48,9 @@
 #   STUB_PROJECT_STOPPED  set: those are stopped
 #   STUB_PROJECT_NEVER_STARTED  set: and in the 'created' state, never started
 #   STUB_PROJECT_PROXY_IP their address on the internal network (10.89.0.4)
+#   STUB_PROJECT_PROXY_IP_AFTER  how many times their address is asked for
+#                         before it is there (default 0): another launch is
+#                         still connecting them
 #   STUB_PROXIES_IN_USE   the ones a running jail uses ('ps -q --filter
 #                         label=dev-infra.proxy=<name>' answers for them)
 #   STUB_PROJECTS_IN_USE  project folders a running jail is on (label
@@ -141,10 +144,17 @@ case "$1 ${2:-}" in
   "volume exists")
     volume_exists "$last" ;;
   "container inspect")
+    case "$*" in
+      *'.Config.Labels "dev-infra.project"'*) printf '%s\n' "${STUB_PROJECTS_IN_USE:-}"; exit 0 ;;
+      *'.Config.Labels "devcontainer.local_folder"'*) printf '%s\n' "${STUB_DEVCONTAINERS:-}"; exit 0 ;;
+    esac
     if project_proxy "$last"; then
       pp_exists "$last" || exit 125
       case "$*" in
-        *IPAddress*) echo "${STUB_PROJECT_PROXY_IP-10.89.0.4}" ;;
+        *IPAddress*)
+          if [ "$(grep -c "IPAddress.* $last\$" "$log")" -gt "${STUB_PROJECT_PROXY_IP_AFTER:-0}" ]; then
+            echo "${STUB_PROJECT_PROXY_IP-10.89.0.4}"
+          fi ;;
         *State.Status*)
           if pp_running "$last"; then echo running
           elif [ "$(last_event "$last")" = created ] || [ -n "${STUB_PROJECT_NEVER_STARTED:-}" ]; then echo created
@@ -278,12 +288,10 @@ case "$1 ${2:-}" in
     case "$*" in
       *"label=dev-infra.proxy-group="*)
         for name in ${STUB_PROJECT_PROXIES:-}; do echo "$name"; done ;;
-      *"label=dev-infra.project="*)
-        all="$*"; name="${all##*label=dev-infra.project=}"
-        if printf '%s\n' "${STUB_PROJECTS_IN_USE:-}" | grep -qxF -- "$name"; then echo 1a2b3c4d5e6f; fi ;;
-      *"label=devcontainer.local_folder="*)
-        all="$*"; name="${all##*label=devcontainer.local_folder=}"
-        if printf '%s\n' "${STUB_DEVCONTAINERS:-}" | grep -qxF -- "$name"; then echo 6f5e4d3c2b1a; fi ;;
+      *"label=dev-infra.project"*)
+        [ -z "${STUB_PROJECTS_IN_USE:-}" ] || echo 1a2b3c4d5e6f ;;
+      *"label=devcontainer.local_folder"*)
+        [ -z "${STUB_DEVCONTAINERS:-}" ] || echo 6f5e4d3c2b1a ;;
       *"label=dev-infra.proxy="*)
         all="$*"
         name="${all##*label=dev-infra.proxy=}"
