@@ -32,7 +32,9 @@ apt_get() {
 
 set -x
 apt_get 120 update -qq
-apt_get 300 install -y -qq podman netavark aardvark-dns uidmap bats make python3 >/dev/null
+# catatonit: the init of podman run --init (claude-jail uses it); the runner's
+# podman may come without it.
+apt_get 300 install -y -qq podman netavark aardvark-dns uidmap catatonit bats make python3 >/dev/null
 
 # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which
 # breaks rootless podman.

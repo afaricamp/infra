@@ -25,15 +25,17 @@ ARG VARIANT=full
 #    and PHP and Composer the same as in devcontainers/php: the jail runs the
 #    tests against the node_modules and vendor/ the dev container installed,
 #    and native modules and Composer's platform check need the same versions.
-FROM docker.io/library/golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS go-source
+FROM docker.io/library/golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go-source
 FROM docker.io/library/node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS node-source
 FROM docker.io/library/composer:2@sha256:0049ce90b432795bf413a738b073963ada1a689e1a8708104684baafe94586ec AS composer-source
 
 # 2. Ubuntu base of the go, node and full variants.
+# curl: for Claude to check the app it started (curl localhost:8080/...).
 FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS ubuntu-base
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
+    curl \
     procps \
     && rm -rf /var/lib/apt/lists/*
 
@@ -71,6 +73,13 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 ENV NPM_CONFIG_CACHE="/home/claudeuser/.cache/npm"
 ENV NPM_CONFIG_PREFIX="/home/claudeuser/.local"
 ENV NPM_CONFIG_UPDATE_NOTIFIER="false"
+# corepack fetches the pnpm or yarn of a project's packageManager the first
+# time, into ~/.cache/node/corepack (the same persistent volume), and uses
+# that copy offline from then on. Without a prompt: Claude's commands have no
+# terminal to answer it. And without writing packageManager into a project
+# that has none.
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT="0"
+ENV COREPACK_ENABLE_AUTO_PIN="0"
 
 # 5. full: node plus Go (the same three lines as in go-tools).
 FROM node-tools AS full-tools
@@ -87,6 +96,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     unzip \
     ca-certificates \
+    curl \
     procps \
     libzip-dev \
     && docker-php-ext-install zip \

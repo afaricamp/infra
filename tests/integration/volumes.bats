@@ -8,6 +8,7 @@ load helpers
 setup_file() {
   require_podman
   build_jail_image
+  start_open_proxy
 }
 
 setup() {
@@ -20,6 +21,7 @@ setup() {
 }
 
 teardown_file() {
+  remove_open_proxy
   remove_test_volumes
 }
 

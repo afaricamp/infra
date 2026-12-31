@@ -32,11 +32,11 @@ only_snapshot() { find "$SNAPS" -maxdepth 1 -name '*.tar.gz'; }
 
 @test "snapshot = on: the project as it was before the jail, outside it, private; dependencies left out, symlinks kept as links" {
   echo 'snapshot = on' > "$PROFILE"
-  mkdir -p "$PROJ/src/node_modules/x" "$PROJ/node_modules/y" "$PROJ/vendor/z" "$PROJ/src/vendorish"
+  mkdir -p "$PROJ/src/node_modules/x" "$PROJ/node_modules/y" "$PROJ/vendor/z" "$PROJ/src/vendorish" "$PROJ/.pnpm-store/v10"
   echo v1 > "$PROJ/src/a.go"
   echo HEAD > "$PROJ/.git/HEAD"
   echo n > "$PROJ/src/vendorish/n"
-  touch "$PROJ/src/node_modules/x/c" "$PROJ/node_modules/y/b" "$PROJ/vendor/z/v"
+  touch "$PROJ/src/node_modules/x/c" "$PROJ/node_modules/y/b" "$PROJ/vendor/z/v" "$PROJ/.pnpm-store/v10/s"
   ln -s /etc/hosts "$PROJ/link"
   # The jail changes the project while it runs.
   export STUB_RUN_EFFECT='echo v2 > src/a.go' STUB_RUN_EXIT=3
@@ -55,7 +55,7 @@ only_snapshot() { find "$SNAPS" -maxdepth 1 -name '*.tar.gz'; }
   grep -q '\./\.git/HEAD$' <<<"$list"
   grep -q '\./src/vendorish/n$' <<<"$list"
   grep -q '\./link -> /etc/hosts$' <<<"$list"
-  not grep -q 'node_modules\|/vendor/' <<<"$list"
+  not grep -q 'node_modules\|/vendor/\|pnpm-store' <<<"$list"
   # Taken before the jail ran.
   [ "$(tar -xzOf "$snap" ./src/a.go)" = v1 ]
   [ "$(cat "$PROJ/src/a.go")" = v2 ]

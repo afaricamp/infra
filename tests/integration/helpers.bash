@@ -17,6 +17,10 @@ export JAIL_CACHE_IMAGE="localhost/claudetest-dep-cache:latest"
 export JAIL_AUTH="claudetest-auth"
 export JAIL_AUTH_IMAGE="localhost/claudetest-auth-proxy:latest"
 export JAIL_MCP_PREFIX="claudetest-mcp"
+export JAIL_OPEN_PROXY="claudetest-open-proxy"
+export JAIL_OPEN_PROXY_IMAGE="localhost/claudetest-open-proxy:latest"
+export JAIL_NET_OPEN_EGRESS="claudetest-open-egress"
+export JAIL_NET_SESSION_PREFIX="claudetest-session"
 TEST_VOLUMES=(claudetest-home claudetest-gopath claudetest-gocache)
 # Your own personal-skills/ folder is never mounted into a test jail; the
 # test that needs one points this at its own.
@@ -69,9 +73,39 @@ build_jail_image() {
   podman build -q --build-arg VARIANT="$variant" -t "$image" -f "$REPO/claude-jail/Containerfile" "$ctx" >/dev/null
 }
 
+# limited SECONDS CMD...: CMD, stopped after SECONDS where timeout(1) exists
+# (stock macOS has none). For the clean-ups: one that hangs is a named
+# error, not a job that runs until CI cancels it.
+limited() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@" 3>&- 4>&- || { [ $? -ne 124 ] || echo "# timed out after ${secs}s: $*" >&3; return 1; }
+  else
+    "$@" 3>&- 4>&-
+  fi
+}
+
+# start_open_proxy: the open proxy claude-jail goes out through, built and
+# started under the test names (its image builds from Ubuntu's archive the
+# first time, so that needs the internet; later runs use podman's cache).
+# Without fds 3 and 4: in setup_file both are bats' output pipe, and bats
+# does not end the file while any process still holds them. Its network is
+# a bridge, and a podman helper that stays up for it (the rootless network
+# namespace's, with podman 4.9 on the CI runners) would hold them for good:
+# every test passed and the job ran until CI cancelled it.
+start_open_proxy() {
+  "$REPO/claude-jail/egress-hardening/setup-open-proxy.sh" >/dev/null 3>&- 4>&-
+}
+
+remove_open_proxy() {
+  limited 60 podman rm -f "$JAIL_OPEN_PROXY" >/dev/null 2>&1 || true
+  limited 60 podman network rm "$JAIL_NET_OPEN_EGRESS" >/dev/null 2>&1 || true
+}
+
 remove_test_volumes() {
   local v
-  for v in "${TEST_VOLUMES[@]}"; do podman volume rm -f "$v" >/dev/null 2>&1 || true; done
+  for v in "${TEST_VOLUMES[@]}"; do limited 60 podman volume rm -f "$v" >/dev/null 2>&1 || true; done
 }
 
 # A fresh project for each test, inside a fresh projects directory. On macOS
@@ -128,8 +162,10 @@ check_writer() {
 ip_on() { podman container inspect -f "{{with index .NetworkSettings.Networks \"$1\"}}{{.IPAddress}}{{end}}" "$2"; }
 
 # jail CMD...: run CMD inside the normal-network jail, from the project.
-jail()        { run bash -c 'cd "$1" && shift && "$@"' _ "$PROJ" "$REPO/claude-jail/launch_claude.sh" "$@"; }
-jail_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "$PROJ" "$REPO/claude-jail/egress-hardening/launch_claude_jailed.sh" "$@"; }
+# The launchers get no fds 3 and 4 (see start_open_proxy): one may start the
+# proxy again, and jail() runs in setup too.
+jail()        { run bash -c 'cd "$1" && shift && "$@" 3>&- 4>&-' _ "$PROJ" "$REPO/claude-jail/launch_claude.sh" "$@"; }
+jail_jailed() { run bash -c 'cd "$1" && shift && "$@" 3>&- 4>&-' _ "$PROJ" "$REPO/claude-jail/egress-hardening/launch_claude_jailed.sh" "$@"; }
 
 contains() {
   grep -qF -- "$2" <<<"$1" && return 0

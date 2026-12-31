@@ -28,20 +28,26 @@ refused() {
   [ "$status" -eq 0 ]
   has_pair "$(run_args)" --memory 16g
   has_pair "$(run_args)" --pids-limit 2048
-  not has_line "$(run_args)" --network
   not grep -q 'Profile:' <<<"$output"
 }
 
 @test "profile: memory, pids and network; comments, blank lines, spaces and CRLF are fine" {
-  printf '# api of the shop\n\n  memory=8g \r\npids = 512\r\n   # indented comment\nnetwork =slirp4netns\n' > "$PROFILE"
+  printf '# api of the shop\n\n  memory=8g \r\npids = 512\r\n   # indented comment\nsnapshot =off\n' > "$PROFILE"
   launch
   [ "$status" -eq 0 ]
   local args; args="$(run_args)"
   has_pair "$args" --memory 8g
   has_pair "$args" --memory-swap 8g
   has_pair "$args" --pids-limit 512
-  has_pair "$args" --network slirp4netns
-  contains "$output" "Profile: $PROFILE (memory, pids, network)"
+  contains "$output" "Profile: $PROFILE (memory, pids, snapshot)"
+}
+
+@test "profile: network stops claude-jail (no route to the LAN any more), with the line to remove" {
+  printf 'network = slirp4netns\n' > "$PROFILE"
+  launch
+  [ "$status" -eq 1 ]
+  contains "$output" "network in $PROFILE: claude-jail no longer picks a network (slirp4netns)"
+  not podman_ran
 }
 
 @test "profile: the last line needs no newline" {
@@ -62,12 +68,12 @@ refused() {
 }
 
 @test "profile: environment variables win over it" {
-  printf 'memory = 8g\npids = 512\nnetwork = slirp4netns\n' > "$PROFILE"
-  JAIL_MEMORY=2g JAIL_NETWORK=pasta launch
+  printf 'memory = 8g\npids = 512\nsnapshot = on\n' > "$PROFILE"
+  JAIL_MEMORY=2g JAIL_SNAPSHOT=off launch
   [ "$status" -eq 0 ]
   has_pair "$(run_args)" --memory 2g
   has_pair "$(run_args)" --pids-limit 512
-  has_pair "$(run_args)" --network pasta
+  not grep -q 'Snapshot:' <<<"$output"
 }
 
 @test "profile: ro_paths and watch_paths add to the default lists" {
@@ -214,14 +220,14 @@ refused() {
 
 @test "make profile: every example in the template is valid once uncommented" {
   run make_repo profile PROJECT="$PROJ"
-  sed -E 's/^# (memory|pids|network|ro_paths|watch_paths|allowlist|mcp|image|snapshot) = /\1 = /' "$PROFILE" > "$PROFILE.new"
+  sed -E 's/^# (memory|pids|network|ro_paths|watch_paths|allowlist|mcp|image|snapshot|postgres[a-z_]*) = /\1 = /' "$PROFILE" > "$PROFILE.new"
   mv "$PROFILE.new" "$PROFILE"
+  mkdir -p "$PROJ/deploy/postgres/init"
   launch
   [ "$status" -eq 0 ]
   has_pair "$(run_args)" --memory 8g
   has_pair "$(run_args)" --pids-limit 1024
-  has_pair "$(run_args)" --network slirp4netns
-  contains "$output" "(memory, pids, network, ro_paths, watch_paths, allowlist, mcp, image, snapshot)"
+  contains "$output" "(memory, pids, ro_paths, watch_paths, allowlist, mcp, image, snapshot, postgres, postgres_db, postgres_user, postgres_alias, postgres_env, postgres_init, postgres_memory)"
 }
 
 @test "make profile: keeps an existing profile" {

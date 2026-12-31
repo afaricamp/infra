@@ -1,0 +1,19 @@
+# Open egress proxy of claude-jail (Squid): the public internet on ports 80
+# and 443, never a private, local or reserved address. See squid.conf and
+# "The open proxy" in common.sh. Built locally from Ubuntu's own package, so
+# we do not depend on third-party images. Use setup-open-proxy.sh
+# ('make open-proxy'), not a plain podman build.
+FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN apt-get update && apt-get install -y --no-install-recommends squid ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && squid -v | head -n 1
+COPY squid.conf /etc/squid/squid.conf
+# A broken config fails the build, not the first launch.
+RUN squid -k parse -f /etc/squid/squid.conf
+# The package's own unprivileged user. Squid started as it never needs root:
+# no cache directory, no pid file, logs to the container log.
+USER proxy
+EXPOSE 3128
+# -N: one process in the foreground, so podman manages it.
+ENTRYPOINT ["squid", "-N", "-f", "/etc/squid/squid.conf"]

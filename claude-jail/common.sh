@@ -37,6 +37,12 @@ JAIL_AUTH="${JAIL_AUTH:-claude-auth}"
 # shellcheck disable=SC2034  # used by setup-auth.sh
 JAIL_AUTH_IMAGE="${JAIL_AUTH_IMAGE:-claude-auth-proxy}"
 
+# The open proxy of claude-jail ('make open-proxy'): the public internet and
+# nothing else. See "The open proxy".
+JAIL_OPEN_PROXY="${JAIL_OPEN_PROXY:-claude-open-proxy}"
+JAIL_OPEN_PROXY_IMAGE="${JAIL_OPEN_PROXY_IMAGE:-localhost/claude-open-proxy:latest}"
+JAIL_NET_OPEN_EGRESS="${JAIL_NET_OPEN_EGRESS:-jail-open-egress}"
+
 # Root of this repo, derived from where common.sh lives (claude-jail/..).
 JAIL_INFRA="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 
@@ -820,7 +826,7 @@ jail_watch_compare() {
 # before 'podman run'. The trap also points at the project's snapshot, when
 # jail_snapshot_take took one (see "Snapshots").
 jail_watch_start() {
-  [ -z "${JAIL_SNAPSHOT_FILE:-}" ] || trap jail_watch_report EXIT
+  [ -z "${JAIL_SNAPSHOT_FILE:-}" ] || jail_at_exit jail_watch_report
   [ -n "$JAIL_WATCH_PATHS" ] || return 0
   if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 &&
      ! command -v openssl >/dev/null 2>&1; then
@@ -830,7 +836,7 @@ jail_watch_start() {
   JAIL_WATCH_DIR="$(pwd -P)"
   JAIL_WATCH_BEFORE="$(mktemp "${TMPDIR:-/tmp}/claude-jail-watch.XXXXXX")"
   jail_watch_snapshot "$JAIL_WATCH_DIR" > "$JAIL_WATCH_BEFORE"
-  trap jail_watch_report EXIT
+  jail_at_exit jail_watch_report
 }
 
 # jail_watch_report: compare with the snapshot and print what changed to
@@ -868,7 +874,8 @@ jail_watch_report() {
 # 'snapshot = on' in a project's profile (or JAIL_SNAPSHOT=on) makes both
 # launchers save the project before the jail starts: a tar.gz of the whole
 # directory, .git included, without the dependency folders (JAIL_SNAPSHOT_
-# EXCLUDE, by name at any depth: node_modules vendor), in
+# EXCLUDE, by name at any depth: node_modules vendor .pnpm-store; pnpm
+# puts its store at the root of a project on its own filesystem), in
 #   $JAIL_SNAPSHOTS_DIR/<project>/<date>-<time>.tar.gz
 # outside every project, where the jail cannot reach it (in the project, the
 # jail could delete it along with everything else). Only you can read it: it
@@ -880,7 +887,7 @@ jail_watch_report() {
 # symlinks, never followed.
 # 'make restore-snapshot PROJECT=<path>' puts one back (snapshot.sh).
 JAIL_SNAPSHOTS_DIR="${JAIL_SNAPSHOTS_DIR:-$HOME/.local/share/dev-infra/snapshots}"
-JAIL_SNAPSHOT_EXCLUDE="${JAIL_SNAPSHOT_EXCLUDE-node_modules vendor}"
+JAIL_SNAPSHOT_EXCLUDE="${JAIL_SNAPSHOT_EXCLUDE-node_modules vendor .pnpm-store}"
 JAIL_SNAPSHOT_KEEP="${JAIL_SNAPSHOT_KEEP:-5}"
 
 # jail_project_rel: the current directory's path under $DEV_PROJECTS (a
@@ -935,6 +942,7 @@ jail_snapshot_take() {
   file="$dir/$name.tar.gz"
   mv -f -- "$JAIL_SNAPSHOT_PART" "$file"
   trap - EXIT
+  [ "${#JAIL_EXIT_HOOKS[@]}" -eq 0 ] || trap jail_exit_run EXIT
   find "$dir" -maxdepth 1 -type f -name '*.tar.gz.part*' -mtime +1 -exec rm -f -- {} +
   # Names sort by date: keep the newest JAIL_SNAPSHOT_KEEP.
   count=0
@@ -962,7 +970,8 @@ jail_snapshot_take() {
 # typo cannot leave the default in place without a word.
 #   memory       memory limit, swap off             as JAIL_MEMORY
 #   pids         process limit                      as JAIL_PIDS
-#   network      pasta or slirp4netns (claude-jail) as JAIL_NETWORK
+#   network      no longer used: claude-jail refuses as JAIL_NETWORK
+#                it, claude-jailed ignores it      (see "The open proxy")
 #   ro_paths     more paths to mount read-only      added to the defaults
 #   watch_paths  more paths for the exit report     added to the defaults
 #   allowlist    more hosts for claude-jailed       as JAIL_ALLOWLIST (see
@@ -973,12 +982,15 @@ jail_snapshot_take() {
 #                                                   "Image variants")
 #   snapshot     on or off                          as JAIL_SNAPSHOT (see
 #                                                   "Snapshots")
+#   postgres     a PostgreSQL for each launch       as JAIL_POSTGRES (see
+#   postgres_*   (db, user, alias, env, init,       "Services of a session")
+#                memory)
 # The two lists only add: a profile can protect more, never less, and a path
 # added to the defaults later also covers the projects that have a profile.
 # The environment wins over the profile, and JAIL_RO_PATHS and
 # JAIL_WATCH_PATHS still replace their whole list.
 JAIL_PROFILES_DIR="${JAIL_PROFILES_DIR:-$HOME/.config/dev-infra/projects}"
-JAIL_PROFILE_KEYS="memory pids network ro_paths watch_paths allowlist mcp image snapshot"
+JAIL_PROFILE_KEYS="memory pids network ro_paths watch_paths allowlist mcp image snapshot postgres postgres_db postgres_user postgres_alias postgres_env postgres_init postgres_memory"
 
 # jail_profile_path: the profile file of the current directory, a project
 # under $DEV_PROJECTS (jail_guard checks that first).
@@ -1068,6 +1080,8 @@ jail_settings() {
     jail_die "$JAIL_FROM: '$JAIL_PIDS' is not a process limit; write a whole number such as 2048." \
       "There is no unlimited: -1 and 0 are refused."
   jail_pick JAIL_NETWORK network ""
+  # shellcheck disable=SC2034  # used by launch_claude.sh
+  JAIL_FROM_NETWORK="$JAIL_FROM"
   case "$JAIL_NETWORK" in
     ''|pasta|slirp4netns) ;;
     *) jail_die "$JAIL_FROM: '$JAIL_NETWORK' is not pasta or slirp4netns." \
@@ -1097,6 +1111,7 @@ jail_settings() {
     off|0) JAIL_SNAPSHOT=off ;;
     *) jail_die "$JAIL_FROM: '$JAIL_SNAPSHOT' is not on or off." ;;
   esac
+  jail_postgres_settings
   JAIL_FLAGS+=(--pids-limit "$JAIL_PIDS" --memory "$JAIL_MEMORY" --memory-swap "$JAIL_MEMORY")
   if [ -n "$JAIL_PROFILE" ]; then
     local set="${JAIL_PROFILE_SET// /, }"
@@ -1634,8 +1649,393 @@ jail_private_file() {
   [ "$owner" = "$(id -u)" ] && [ "${perms:4:6}" = "------" ]
 }
 
+# --- What runs when the launcher exits ---
+# The launchers need more than one thing done at exit (the report of changed
+# files, the removal of the session's services), and a second 'trap ... EXIT'
+# would replace the first. jail_at_exit FN adds FN, once, to what runs at
+# exit, in the order added; INT and TERM exit through it too, so Ctrl-C while
+# the launcher is still getting ready leaves nothing behind. Each FN runs
+# even when an earlier one fails, and none changes the exit status.
+JAIL_EXIT_HOOKS=()
+jail_at_exit() {
+  local h
+  for h in ${JAIL_EXIT_HOOKS[@]+"${JAIL_EXIT_HOOKS[@]}"}; do
+    [ "$h" != "$1" ] || return 0
+  done
+  JAIL_EXIT_HOOKS+=("$1")
+  trap jail_exit_run EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+jail_exit_run() {
+  local status=$? h
+  for h in ${JAIL_EXIT_HOOKS[@]+"${JAIL_EXIT_HOOKS[@]}"}; do "$h" || true; done
+  return "$status"
+}
+
+# --- Services of a session: PostgreSQL ---
+# 'postgres' in a project's profile (or JAIL_POSTGRES) gives each launch in
+# that project a PostgreSQL of its own, so Claude can run the integration
+# tests and start the app without reaching your development database:
+#
+#   postgres        the image tag, such as 18.6, or 18.6@sha256:<digest>
+#                   (pinned: say which; a tag alone can move). off: none.
+#   postgres_db     the database the server creates            (default app)
+#   postgres_user   its owner, who connects                    (default: db)
+#   postgres_alias  the host name the jail reaches it by       (postgres)
+#   postgres_env    variables the jail gets, separated by spaces: NAME for
+#                   a URL of postgres_db, NAME=<database> for another
+#                   database, created empty on the same server
+#                   (default DATABASE_URL)
+#   postgres_init   a folder of the project mounted read-only on
+#                   /docker-entrypoint-initdb.d (the image runs its .sql and
+#                   .sh files once, when the database is created)
+#   postgres_memory memory limit; the data is in memory too  (default 2g)
+#
+# The launcher starts it before the jail, and removes it and its networks
+# when the jail exits, Ctrl-C included; one left behind by a launcher that
+# died (kill -9, a reboot) is removed by the next claude-jail, or the next
+# launch that has services.
+# The server:
+#   - runs on a network of its own for this launch, internal (no route out)
+#     and without DNS; the jail joins it and finds the server through
+#     /etc/hosts. Nothing else is on it, so no other jail or project can
+#     reach it, and it publishes no port on the host;
+#   - keeps its data in a tmpfs: each launch starts from an empty database
+#     (plus postgres_init), and nothing is left on disk;
+#   - runs as the image's postgres user, without capabilities, with
+#     no-new-privileges and limits;
+#   - gets a random password for this launch only. It reaches the jail as
+#     postgres://<user>:<password>@<alias>:5432/<db>?sslmode=disable in the
+#     variables of postgres_env, passed by name (-e NAME), so it is never on
+#     a command line, in a file or in this launcher's output. podman inspect
+#     shows it, as it does any container's environment: it is yours anyway,
+#     and gone with the container.
+# Both launchers join the server's network next to their own: claude-jail
+# the internal network of its open proxy (see "The open proxy"),
+# claude-jailed the one of its allowlist proxy. The server never shares a
+# network with either proxy, so it has no way out at all.
+# A project whose .env file sets one of these variables would replace it
+# with its own value when its Makefile or app loads that file: the launcher
+# says so. The fix belongs in the project: let a variable that is already
+# set win over its .env.
+JAIL_POSTGRES_REPO="${JAIL_POSTGRES_REPO:-docker.io/library/postgres}"
+JAIL_POSTGRES_DEFAULT_MEMORY=2g
+JAIL_POSTGRES_PIDS=512
+JAIL_POSTGRES_WAIT="${JAIL_POSTGRES_WAIT:-90}"
+JAIL_NET_SESSION_PREFIX="${JAIL_NET_SESSION_PREFIX:-jail-session}"
+JAIL_POSTGRES_TAG_RE='^[0-9]+(\.[0-9]+)?(-[a-z0-9]+)*(@sha256:[0-9a-f]{64})?$'
+JAIL_POSTGRES_NAME_RE='^[a-z_][a-z0-9_]{0,62}$'
+JAIL_POSTGRES_ALIAS_RE='^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
+JAIL_ENV_NAME_RE='^[A-Z_][A-Z0-9_]{0,63}$'
+
+# jail_postgres_settings: the postgres keys checked, from the environment
+# (JAIL_POSTGRES only) or the profile. Sets JAIL_POSTGRES (empty: no server),
+# JAIL_POSTGRES_IMAGE, _DB, _USER, _ALIAS, _INIT, _MEMORY, and
+# JAIL_POSTGRES_VARS / JAIL_POSTGRES_DBS (the variable names, and the
+# database each one points at). Run by jail_settings, in the project, so a bad
+# value stops both launchers before anything starts.
+jail_postgres_settings() {
+  local item name db list=() seen=" " real here
+  jail_pick JAIL_POSTGRES postgres ""
+  case "$JAIL_POSTGRES" in
+    ''|off|0)
+      JAIL_POSTGRES=""
+      case " $JAIL_PROFILE_SET " in
+        *" postgres_"*) printf 'NOTE: %s sets postgres_* keys, but no PostgreSQL is started without postgres = <tag>.\n' "$JAIL_PROFILE" >&2 ;;
+      esac
+      return 0 ;;
+  esac
+  [[ $JAIL_POSTGRES =~ $JAIL_POSTGRES_TAG_RE ]] ||
+    jail_die "$JAIL_FROM: '$JAIL_POSTGRES' is not a postgres image tag such as 18.6 or 18.6@sha256:<digest>, or off."
+  JAIL_POSTGRES_IMAGE="$JAIL_POSTGRES_REPO:$JAIL_POSTGRES"
+  case "$JAIL_POSTGRES" in
+    *@sha256:*) ;;
+    *) printf 'NOTE: postgres = %s is not pinned by digest; %s:%s can change under you.\n' \
+         "$JAIL_POSTGRES" "$JAIL_POSTGRES_REPO" "$JAIL_POSTGRES" >&2 ;;
+  esac
+
+  JAIL_POSTGRES_DB="${JAIL_PROFILE_postgres_db:-app}"
+  JAIL_POSTGRES_USER="${JAIL_PROFILE_postgres_user:-$JAIL_POSTGRES_DB}"
+  JAIL_POSTGRES_ALIAS="${JAIL_PROFILE_postgres_alias:-postgres}"
+  [[ $JAIL_POSTGRES_DB =~ $JAIL_POSTGRES_NAME_RE ]] ||
+    jail_die "postgres_db in $JAIL_PROFILE: '$JAIL_POSTGRES_DB' is not a database name (lowercase letters, digits and _)."
+  [[ $JAIL_POSTGRES_USER =~ $JAIL_POSTGRES_NAME_RE ]] ||
+    jail_die "postgres_user in $JAIL_PROFILE: '$JAIL_POSTGRES_USER' is not a user name (lowercase letters, digits and _)."
+  [ "$JAIL_POSTGRES_USER" != postgres ] ||
+    jail_die "postgres_user in $JAIL_PROFILE: not postgres; it is the image's own superuser." \
+      "Use the name your project connects with."
+  [[ $JAIL_POSTGRES_ALIAS =~ $JAIL_POSTGRES_ALIAS_RE ]] ||
+    jail_die "postgres_alias in $JAIL_PROFILE: '$JAIL_POSTGRES_ALIAS' is not a host name such as postgres or db."
+
+  JAIL_POSTGRES_MEMORY="${JAIL_PROFILE_postgres_memory:-$JAIL_POSTGRES_DEFAULT_MEMORY}"
+  [[ $JAIL_POSTGRES_MEMORY =~ ^[1-9][0-9]*[mgMG]$ ]] ||
+    jail_die "postgres_memory in $JAIL_PROFILE: '$JAIL_POSTGRES_MEMORY' is not a size such as 2g or 512m."
+
+  JAIL_POSTGRES_VARS=() JAIL_POSTGRES_DBS=()
+  read -r -a list <<<"${JAIL_PROFILE_postgres_env:-DATABASE_URL}"
+  [ "${#list[@]}" -gt 0 ] || list=(DATABASE_URL)
+  for item in "${list[@]}"; do
+    name="${item%%=*}" db="$JAIL_POSTGRES_DB"
+    [ "$name" = "$item" ] || db="${item#*=}"
+    [[ $name =~ $JAIL_ENV_NAME_RE ]] ||
+      jail_die "postgres_env in $JAIL_PROFILE: '$name' is not a variable name (capital letters, digits and _)."
+    case "$name" in
+      PATH|HOME|USER|SHELL|TMPDIR|TERM|LANG|LD_*|JAIL_*|CLAUDE*|ANTHROPIC*|*PROXY*|*proxy*|GO*|NODE*|NPM*|COREPACK*)
+        jail_die "postgres_env in $JAIL_PROFILE: '$name' is a variable the jail or its tools use; pick another name." ;;
+    esac
+    [[ $db =~ $JAIL_POSTGRES_NAME_RE ]] ||
+      jail_die "postgres_env in $JAIL_PROFILE: '$db' in '$item' is not a database name (lowercase letters, digits and _)."
+    case "$seen" in *" $name "*) jail_die "postgres_env in $JAIL_PROFILE: '$name' is there twice." ;; esac
+    seen="$seen$name "
+    JAIL_POSTGRES_VARS+=("$name") JAIL_POSTGRES_DBS+=("$db")
+  done
+
+  JAIL_POSTGRES_INIT=""
+  if [ -n "${JAIL_PROFILE_postgres_init:-}" ]; then
+    item="$JAIL_PROFILE_postgres_init"
+    here="$(pwd -P)"
+    case "/$item/" in
+      //*|*/../*|*/./*) jail_die "postgres_init in $JAIL_PROFILE: '$item' has to be a folder of the project, as a relative path without . or .." ;;
+    esac
+    [ -d "$item" ] || jail_die "postgres_init in $JAIL_PROFILE: there is no folder '$item' in $here."
+    real="$(readlink -f "$item")"
+    case "$real/" in
+      "$here"/*) ;;
+      *) jail_die "postgres_init in $JAIL_PROFILE: '$item' leads out of the project ($real)." ;;
+    esac
+    JAIL_POSTGRES_INIT="$real"
+  fi
+  printf 'PostgreSQL: %s, database %s as %s, reached as %s (%s)\n' "$JAIL_POSTGRES" "$JAIL_POSTGRES_DB" \
+    "$JAIL_POSTGRES_USER" "$JAIL_POSTGRES_ALIAS" "${JAIL_POSTGRES_VARS[*]}" >&2
+}
+
+# jail_services_prune: remove the services and session networks of launchers
+# that are gone (their PID, in the dev-infra.session-pid label, no longer
+# runs). Only the ones this user's podman sees, and only with that label.
+jail_services_prune() {
+  local name pid
+  [ -z "${JAIL_PRUNED:-}" ] || return 0
+  JAIL_PRUNED=1
+  while read -r name pid; do
+    if [ -z "$name" ] || ! [[ $pid =~ ^[0-9]+$ ]]; then continue; fi
+    kill -0 "$pid" 2>/dev/null && continue
+    podman rm -f "$name" >/dev/null 2>&1 || true
+  done < <(podman ps -a --filter label=dev-infra.session-pid \
+             --format '{{.Names}} {{index .Labels "dev-infra.session-pid"}}' 2>/dev/null || true)
+  while read -r name pid; do
+    if [ -z "$name" ] || ! [[ $pid =~ ^[0-9]+$ ]]; then continue; fi
+    kill -0 "$pid" 2>/dev/null && continue
+    podman network disconnect -f "$name" "$JAIL_OPEN_PROXY" >/dev/null 2>&1 || true
+    podman network rm "$name" >/dev/null 2>&1 || true
+  done < <(podman network ls --filter label=dev-infra.session-pid \
+             --format '{{.Name}} {{index .Labels "dev-infra.session-pid"}}' 2>/dev/null || true)
+}
+
+# jail_session_network NAME [internal]: create the session network NAME,
+# labelled for jail_services_prune and for removal at exit. internal: no
+# route out. Never with DNS: names go in /etc/hosts.
+jail_session_network() {
+  local flags=(--disable-dns --label "dev-infra.session=$JAIL_SESSION" --label "dev-infra.session-pid=$$")
+  [ "${2:-}" != internal ] || flags+=(--internal)
+  JAIL_SESSION_NETS+=("$1")
+  podman network create "${flags[@]}" "$1" >/dev/null ||
+    jail_die "could not create the network $1 (see the podman error above)."
+}
+
+# jail_services_start: start the session's services (today, PostgreSQL) when
+# the profile asks for them, and set JAIL_SERVICE_FLAGS (the network and
+# address for the jail, and the variables by name, exported here with their
+# values). Nothing, and no podman call, without services. Run by the
+# launchers right before 'podman run', after the snapshot.
+JAIL_SERVICE_FLAGS=() JAIL_SESSION_NETS=() JAIL_SESSION_CONTAINERS=() JAIL_SESSION_CONNECTED=()
+jail_services_start() {
+  local net c password ip i n db exists envfile var waited=0 run=()
+  JAIL_SERVICE_FLAGS=()
+  [ -n "$JAIL_POSTGRES" ] || return 0
+  JAIL_SESSION="${JAIL_SESSION:-$(jail_name)}"
+  jail_services_prune
+  jail_at_exit jail_services_stop
+
+  net="$JAIL_NET_SESSION_PREFIX-$JAIL_SESSION-svc"
+  c="$JAIL_SESSION-postgres"
+
+  jail_session_network "$net" internal
+
+  password="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+  [[ $password =~ ^[0-9a-f]{48}$ ]] || jail_die "could not read a random password from /dev/urandom."
+
+  # The comma belongs to the tmpfs options.
+  # shellcheck disable=SC2054
+  run=(
+    run -d --name "$c"
+    --label "dev-infra.session=$JAIL_SESSION" --label "dev-infra.session-pid=$$"
+    --label dev-infra.service=postgres
+    --network "$net"
+    --user postgres
+    --cap-drop ALL
+    --security-opt no-new-privileges
+    --memory "$JAIL_POSTGRES_MEMORY" --memory-swap "$JAIL_POSTGRES_MEMORY"
+    --pids-limit "$JAIL_POSTGRES_PIDS"
+    --tmpfs "/var/lib/postgresql:rw,size=$JAIL_POSTGRES_MEMORY,mode=1777"
+    -e POSTGRES_PASSWORD
+    -e "POSTGRES_USER=$JAIL_POSTGRES_USER"
+    -e "POSTGRES_DB=$JAIL_POSTGRES_DB"
+  )
+  [ -z "$JAIL_POSTGRES_INIT" ] || run+=(-v "$JAIL_POSTGRES_INIT:/docker-entrypoint-initdb.d:ro,z")
+  JAIL_SESSION_CONTAINERS+=("$c")
+  POSTGRES_PASSWORD="$password" podman "${run[@]}" "$JAIL_POSTGRES_IMAGE" >/dev/null ||
+    jail_die "could not start PostgreSQL ($JAIL_POSTGRES_IMAGE), see the podman error above."
+
+  # Ready when it answers on TCP: during initdb and postgres_init the image
+  # runs a server on its socket only, so this waits for both.
+  printf 'PostgreSQL: starting %s...\n' "$c" >&2
+  until podman exec "$c" pg_isready -q -h 127.0.0.1 -U "$JAIL_POSTGRES_USER" -d "$JAIL_POSTGRES_DB" >/dev/null 2>&1; do
+    if [ "$(podman container inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" != true ]; then
+      podman logs --tail 30 "$c" >&2 2>&1 || true
+      jail_die "PostgreSQL stopped while starting (its last lines are above)." \
+        "A failing postgres_init script stops it too."
+    fi
+    waited=$((waited + 1))
+    if [ "$waited" -ge "$JAIL_POSTGRES_WAIT" ]; then
+      podman logs --tail 30 "$c" >&2 2>&1 || true
+      jail_die "PostgreSQL did not answer within ${JAIL_POSTGRES_WAIT}s (its last lines are above)."
+    fi
+    sleep 1
+  done
+
+  # The other databases of postgres_env, unless postgres_init made them.
+  # Over the socket, where the image trusts local connections.
+  for i in "${!JAIL_POSTGRES_DBS[@]}"; do
+    db="${JAIL_POSTGRES_DBS[$i]}"
+    [ "$db" != "$JAIL_POSTGRES_DB" ] || continue
+    exists="$(podman exec "$c" psql -h /var/run/postgresql -U "$JAIL_POSTGRES_USER" -d "$JAIL_POSTGRES_DB" \
+      -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" 2>/dev/null)" ||
+      jail_die "could not ask PostgreSQL for its databases."
+    [ "$exists" = 1 ] && continue
+    podman exec "$c" psql -h /var/run/postgresql -U "$JAIL_POSTGRES_USER" -d "$JAIL_POSTGRES_DB" \
+      -v ON_ERROR_STOP=1 -qc "CREATE DATABASE \"$db\" OWNER \"$JAIL_POSTGRES_USER\"" >/dev/null ||
+      jail_die "could not create the database $db."
+  done
+
+  ip="$(jail_ip_on "$net" "$c")"
+  [ -n "$ip" ] || jail_die "PostgreSQL ($c) has no address on $net."
+  JAIL_SERVICE_FLAGS=(--network "$net" --add-host "$JAIL_POSTGRES_ALIAS:$ip")
+  for i in "${!JAIL_POSTGRES_VARS[@]}"; do
+    n="${JAIL_POSTGRES_VARS[$i]}" db="${JAIL_POSTGRES_DBS[$i]}"
+    export "$n=postgres://$JAIL_POSTGRES_USER:$password@$JAIL_POSTGRES_ALIAS:5432/$db?sslmode=disable"
+    JAIL_SERVICE_FLAGS+=(-e "$n")
+  done
+  printf 'PostgreSQL: ready, %s for this launch only (%s); removed when the jail exits.\n' \
+    "$JAIL_POSTGRES_ALIAS:5432" "${JAIL_POSTGRES_VARS[*]}" >&2
+
+  # A .env of the project that sets the same variables would replace them.
+  while IFS= read -r envfile; do
+    for var in "${JAIL_POSTGRES_VARS[@]}"; do
+      if grep -qE "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*=" "$envfile" 2>/dev/null; then
+        printf 'NOTE: %s sets %s: if the project loads that file over the environment,\n' "${envfile#./}" "$var" >&2
+        printf "      Claude's commands get your value instead of this launch's database.\n" >&2
+      fi
+    done
+  done < <(find . -maxdepth 3 \( -name node_modules -o -name vendor -o -name .git \) -prune -o \
+             -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.dist' -print 2>/dev/null)
+  return 0
+}
+
+# --- The open proxy (claude-jail) ---
+# claude-jail has no route of its own, to the internet or to your LAN: like
+# claude-jailed, it runs on an internal network, made for this launch alone
+# ($JAIL_NET_SESSION_PREFIX-<jail>-net, no DNS), whose only other member is
+# the open proxy, $JAIL_OPEN_PROXY ('make open-proxy', setup-open-proxy.sh).
+# The proxy is Squid (squid.conf): any public host on ports 80 and 443, and
+# never a private, local or reserved address (your LAN and router, this host
+# and host.containers.internal, podman's networks, CGNAT and Tailscale,
+# link-local, multicast, the IPv6 equivalents), checked on the address it
+# connects to after its own DNS lookup, so a public name that resolves to
+# 192.168.1.1 is refused too. There are no exceptions for the LAN.
+#
+# One network per launch, not one shared by every claude-jail: on a shared
+# network one jail could reach the dev server or the database of another.
+# The proxy is connected to it here and disconnected at exit; the proxy's
+# own outbound network ($JAIL_NET_OPEN_EGRESS) has no other container, so
+# no other container can use it to get out (the allowlist proxies of
+# claude-jailed and the MCP servers' proxies are on $JAIL_NET_EGRESS).
+#
+# What this costs: only HTTP and HTTPS through a proxy get out. Go, git over
+# https, npm, pnpm, yarn, pip, curl and Claude itself read HTTPS_PROXY.
+# Node's own fetch and http, and so corepack fetching a project's pnpm or
+# yarn, read it only with NODE_USE_ENV_PROXY=1 (the jail's Node 24 knows it),
+# which the jail gets too: without it they try to connect straight out and
+# fail on DNS. 'git' over ssh, a database on the internet or a tool that
+# ignores the proxy do not work (they never had credentials in the jail
+# anyway).
+
+# jail_open_proxy: start the open proxy if it is stopped, give this launch
+# its network with the proxy on it, and set JAIL_OPEN_FLAGS for the jail
+# (network, address of the proxy, proxy variables). Stops when there is no
+# proxy: claude-jail has no other way out. Run by launch_claude.sh right
+# before 'podman run', after jail_services_start (whose host names go into
+# NO_PROXY).
+jail_open_proxy() {
+  local net ip url no_proxy="localhost,127.0.0.1"
+  JAIL_OPEN_FLAGS=()
+  podman container exists "$JAIL_OPEN_PROXY" 2>/dev/null ||
+    jail_die "there is no open proxy ($JAIL_OPEN_PROXY): claude-jail goes out only through it." \
+      "Create it once with 'make open-proxy'."
+  if [ "$(podman container inspect -f '{{.State.Running}}' "$JAIL_OPEN_PROXY" 2>/dev/null)" != true ]; then
+    podman start "$JAIL_OPEN_PROXY" >/dev/null ||
+      jail_die "could not start the open proxy $JAIL_OPEN_PROXY (see the podman error above)." \
+        "Recreate it with 'make open-proxy'."
+  fi
+  JAIL_SESSION="${JAIL_SESSION:-$(jail_name)}"
+  jail_services_prune
+  jail_at_exit jail_services_stop
+  net="$JAIL_NET_SESSION_PREFIX-$JAIL_SESSION-net"
+  jail_session_network "$net" internal
+  podman network connect "$net" "$JAIL_OPEN_PROXY" >/dev/null ||
+    jail_die "could not connect the open proxy to $net (see the podman error above)."
+  JAIL_SESSION_CONNECTED+=("$net")
+  ip="$(jail_ip_on "$net" "$JAIL_OPEN_PROXY")"
+  [ -n "$ip" ] || jail_die "the open proxy $JAIL_OPEN_PROXY has no address on $net."
+  [ -z "${JAIL_POSTGRES:-}" ] || no_proxy="$no_proxy,$JAIL_POSTGRES_ALIAS"
+  url="http://$JAIL_OPEN_PROXY:3128"
+  # shellcheck disable=SC2034  # used by launch_claude.sh
+  JAIL_OPEN_FLAGS=(
+    --network "$net"
+    --add-host "$JAIL_OPEN_PROXY:$ip"
+    -e HTTPS_PROXY="$url" -e HTTP_PROXY="$url"
+    -e https_proxy="$url" -e http_proxy="$url"
+    -e NO_PROXY="$no_proxy" -e no_proxy="$no_proxy"
+    -e NODE_USE_ENV_PROXY=1
+    # The session network has no DNS, so podman would copy the host's
+    # resolv.conf in, and with it the LAN's DNS servers (often the router's
+    # address). None of them is reachable; this keeps them out of the jail,
+    # and a lookup fails at once. The proxy does its own lookups.
+    --dns 127.0.0.1
+  )
+}
+
+# jail_services_stop: at exit, remove the session's containers, then its
+# networks. Says so when one could not go; the next launch with services
+# tries again.
+jail_services_stop() {
+  local c n left=""
+  for c in ${JAIL_SESSION_CONTAINERS[@]+"${JAIL_SESSION_CONTAINERS[@]}"}; do
+    podman rm -f "$c" >/dev/null 2>&1 || ! podman container exists "$c" 2>/dev/null || left="$left $c"
+  done
+  for n in ${JAIL_SESSION_CONNECTED[@]+"${JAIL_SESSION_CONNECTED[@]}"}; do
+    podman network disconnect -f "$n" "$JAIL_OPEN_PROXY" >/dev/null 2>&1 || true
+  done
+  for n in ${JAIL_SESSION_NETS[@]+"${JAIL_SESSION_NETS[@]}"}; do
+    podman network rm "$n" >/dev/null 2>&1 || ! podman network exists "$n" 2>/dev/null || left="$left $n"
+  done
+  [ -z "$left" ] || printf 'WARNING: could not remove%s; the next launch will.\n' "$left" >&2
+  return 0
+}
+
 # Each launcher runs jail_guard, jail_settings, jail_check_volumes and
-# jail_project_flags, then jail_watch_start, then passes "${JAIL_FLAGS[@]}"
+# jail_project_flags, then jail_watch_start and jail_services_start, then
+# passes "${JAIL_FLAGS[@]}", "${JAIL_SERVICE_FLAGS[@]}" and
 # "${JAIL_PROJECT_FLAGS[@]}" to podman run, followed by the image and the
 # launcher's own arguments (handed to claude).
 

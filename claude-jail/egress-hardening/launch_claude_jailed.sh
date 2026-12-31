@@ -122,6 +122,12 @@ fi
 # Report the host-run files Claude changed, when the container exits.
 jail_watch_start
 
+# The session's services ('postgres' in the profile), on an internal network
+# of their own that the jail joins next to the proxy's; removed when the jail
+# exits. Reached directly, not through the proxy.
+jail_services_start
+[ -z "$JAIL_POSTGRES" ] || NO_PROXY_HOSTS="$NO_PROXY_HOSTS,$JAIL_POSTGRES_ALIAS"
+
 # The snapshot can take a while, and until the jail runs 'make egress-prune'
 # and 'make egress' cannot see that it needs this proxy. Gone, or back with
 # another address, it would leave the jail with no way out: stop instead.
@@ -150,5 +156,6 @@ podman run --rm \
   ${CACHE_FLAGS[@]+"${CACHE_FLAGS[@]}"} \
   ${JAIL_AUTH_FLAGS[@]+"${JAIL_AUTH_FLAGS[@]}"} \
   ${JAIL_MCP_FLAGS[@]+"${JAIL_MCP_FLAGS[@]}"} \
+  ${JAIL_SERVICE_FLAGS[@]+"${JAIL_SERVICE_FLAGS[@]}"} \
   "${JAIL_PROJECT_FLAGS[@]}" \
   "$JAIL_IMAGE" ${JAIL_MCP_CONFIG:+"$JAIL_MCP_CONFIG"} ${JAIL_AUTH_SETTINGS:+"$JAIL_AUTH_SETTINGS"} "$@"

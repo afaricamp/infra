@@ -35,8 +35,9 @@ mkdir -p "$(dirname "$file")"
 # One 'key = value' per line, a '#' at the start makes a comment. Values are
 # read literally and never run: no quotes, \$ or backslashes. An unknown key
 # stops the launch. An environment variable (JAIL_MEMORY, JAIL_PIDS,
-# JAIL_NETWORK, JAIL_RO_PATHS, JAIL_WATCH_PATHS, JAIL_ALLOWLIST,
-# JAIL_MCP_SERVERS, JAIL_VARIANT, JAIL_SNAPSHOT) wins over this file.
+# JAIL_RO_PATHS, JAIL_WATCH_PATHS, JAIL_ALLOWLIST,
+# JAIL_MCP_SERVERS, JAIL_VARIANT, JAIL_SNAPSHOT, JAIL_POSTGRES) wins over
+# this file.
 
 # Memory limit, swap off. Default: $JAIL_DEFAULT_MEMORY.
 # memory = 8g
@@ -44,9 +45,9 @@ mkdir -p "$(dirname "$file")"
 # Process limit. Default: $JAIL_DEFAULT_PIDS.
 # pids = 1024
 
-# Network of claude-jail: pasta or slirp4netns. Default: podman's own.
-# claude-jailed always goes through the egress proxy and ignores it.
-# network = slirp4netns
+# There is no network key any more: claude-jail goes out through the open
+# proxy only ('make open-proxy'), with no route to your LAN or this host, and
+# claude-jailed through its allowlist proxy.
 
 # More paths to mount read-only, relative to the project and separated by
 # spaces: files the host runs, such as a deploy script. They are added to
@@ -84,6 +85,27 @@ EOF
 # 'make restore-snapshot PROJECT=<path>' can put it back. The last 5 are
 # kept (JAIL_SNAPSHOT_KEEP); node_modules and vendor are left out. Default: off.
 # snapshot = on
+
+# A PostgreSQL of its own for each launch, removed when the jail exits:
+# empty (plus postgres_init), on a network only this jail joins, with no
+# port on the host, no way out, and a random password. The jail gets its URL
+# (postgres://<user>:<password>@<alias>:5432/<db>?sslmode=disable) in the
+# variables of postgres_env. The value is the image tag of
+# docker.io/library/postgres, best pinned by digest. Default: off.
+# postgres = 18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+# The database it creates (default app) and its owner (default: the same).
+# postgres_db = portal
+# postgres_user = portal
+# The host name Claude reaches it by. Default: postgres.
+# postgres_alias = postgres
+# Variables the jail gets: NAME for a URL of postgres_db, NAME=<database>
+# for another one, created empty. Default: DATABASE_URL.
+# postgres_env = DATABASE_URL TEST_DATABASE_URL=portal_test
+# A folder of the project whose .sql and .sh files run once, when the
+# database is created. Default: none.
+# postgres_init = deploy/postgres/init
+# Its memory limit; the data is in memory too. Default: 2g.
+# postgres_memory = 4g
 EOF
 } > "$file"
 

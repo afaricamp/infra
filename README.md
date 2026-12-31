@@ -86,7 +86,7 @@ The Claude binary (a few hundred MB) is not versioned: it is in `.gitignore`.
 ```bash
 cd <repo>
 make podman-setup      # once; Linux: asks for sudo (linger). macOS: creates/starts the podman machine
-make all               # download Claude + build the 8 images (4 jail variants, 4 dev containers) + install aliases
+make all               # download Claude + build the 8 images (4 jail variants, 4 dev containers) + the open proxy + install aliases
 source ~/.bashrc       # load the aliases (~/.zshrc with zsh, the macOS default)
 make verify            # sanity check
 make doctor            # if anything looks wrong: every problem with the command that fixes it
@@ -111,6 +111,7 @@ The repo can live anywhere: `make aliases` writes its path into the installed `~
 | `make build-go` / `build-php` / `build-react` / `build-vue` | Build a single dev container image |
 | `make build-agent AGENT=<name>` | Build another agent's jail image from `agents/<name>/` (see [Other agents](#other-agents)) |
 | `make agent-env AGENT=<name>` | A private file, outside every project, for that agent's API key; only its jail gets it |
+| `make open-proxy` | The open proxy of `claude-jail` (Squid): the public internet on ports 80 and 443, never your LAN or this host. Part of `make all` |
 | `make egress` | Egress proxy with the **strict** allowlist (Anthropic only) |
 | `make egress-dev` | Same, but also allowing Go modules, GitHub and npm, for every project (for one project: `allowlist = @dev` in its profile) |
 | `make egress-log [SINCE=1h] [FOLLOW=1]` | What the proxy allowed and denied, per domain with counts; `FOLLOW=1` shows each connection as it happens (see [What the proxy let through](#what-the-proxy-let-through)) |
@@ -151,7 +152,7 @@ Parallel make (`-j`) is disabled on purpose: `all` and `update-claude` are order
 
 ```bash
 cd "$DEV_PROJECTS/my-service"
-claude-jail            # normal network
+claude-jail            # the public internet through the open proxy; never your LAN or this host
 # or, with egress restricted to Anthropic only:
 claude-proxy           # once, starts the proxy (strict allowlist)
 claude-proxy-dev       # ...or also allowing Go modules, GitHub and npm
@@ -159,7 +160,7 @@ claude-caches          # optional, once: Go and npm downloads with the strict al
 claude-jailed          # Claude with no direct route to the internet
 ```
 
-Arguments go straight to Claude: `claude-jail --resume`, `claude-jailed -p "explain this repo"`. Each launch gets its own container name, so you can have Claude running in several projects at once. The normal-network mode uses podman's default rootless network (pasta on podman 5, slirp4netns before); force one with `JAIL_NETWORK=pasta` or `JAIL_NETWORK=slirp4netns` (any other value is refused), or per project (see [Per-project settings](#per-project-settings)). After a reboot the egress proxy and the dependency cache are left stopped: `podman start claude-proxy claude-cache` brings them back, and `claude-jailed` tells you when either is down.
+Arguments go straight to Claude: `claude-jail --resume`, `claude-jailed -p "explain this repo"`. Each launch gets its own container name, so you can have Claude running in several projects at once. `claude-jail` reaches the public internet through the open proxy and nothing else: not your LAN, your router or this host (see [No LAN for claude-jail](#no-lan-for-claude-jail-the-open-proxy)). After a reboot the proxies and the dependency cache are left stopped: `claude-jail` starts the open proxy itself, `podman start claude-proxy claude-cache` brings the others back, and `claude-jailed` tells you when either is down.
 
 When Claude exits (normally, with an error or on Ctrl-C), the launcher lists the files your host runs that changed during the session: the `Makefile`, `package.json`, `composer.json`, `go.mod`, `.envrc`, CI workflows, shell scripts at the root, `.git/hooks`, `.git/config`, `.git/config.worktree` and `.git/commondir`, the hooks folder `core.hooksPath` names and the files the git config includes, `.gitmodules`, `.devcontainer` and `.devcontainer.json`, `.mcp.json` and the project's Claude settings (`.claude/settings.json`, `.claude/settings.local.json`). The read-only ones are there for the files Claude creates, which a read-only mount cannot cover. Every other read-only path that appears during the session gets one line, without what is inside: `.vscode`, `.idea`, your profile's `ro_paths`, a `.devcontainer` or `.git` in a subfolder. (What your IDE writes in an `.idea` that was already there is not listed.) Symlinks are listed apart, with where they lead. Review them before you run `make`, an npm script or a git command on the host:
 
@@ -192,8 +193,6 @@ The file comes with every key commented out, its default and an example. Uncomme
 # Build needs more than the default 16g.
 memory = 24g
 pids = 4096
-# claude-jail only: claude-jailed always goes through the proxy.
-network = slirp4netns
 # Added to the read-only paths and to the exit report.
 ro_paths = scripts/deploy.sh
 watch_paths = Taskfile.yml deploy
@@ -205,11 +204,13 @@ mcp = context7
 image = php
 # Save the project before each launch (make restore-snapshot).
 snapshot = on
+# A PostgreSQL of its own for each launch (see "A database for each session").
+postgres = 18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
 ```
 
-The file's name is the project's path under `$DEV_PROJECTS`, so `acme/api` and `acme/web` have their own. Both launchers read it when they start and print `Profile: <file> (memory, pids, ...)`. It is parsed, never run by a shell: one `key = value` per line, `#` lines are comments, values are taken literally (no quotes, `$` or backslashes). An unknown key, a key set twice or a value that is not valid (a size such as `8g`, a whole number of processes, `pasta` or `slirp4netns`, a path that stays in the project, a domain, a server name, a variant, `on` or `off`) stops the launch with the file and the line, so a typo does not leave the default in place unnoticed.
+The file's name is the project's path under `$DEV_PROJECTS`, so `acme/api` and `acme/web` have their own. Both launchers read it when they start and print `Profile: <file> (memory, pids, ...)`. It is parsed, never run by a shell: one `key = value` per line, `#` lines are comments (a `#` after a value is part of it), values are taken literally (no quotes, `$` or backslashes). An unknown key, a key set twice or a value that is not valid (a size such as `8g`, a whole number of processes, a path that stays in the project, a domain, a server name, a variant, `on` or `off`) stops the launch with the file and the line, so a typo does not leave the default in place unnoticed.
 
-`ro_paths` and `watch_paths` are added to the default lists: a profile can protect more files, never fewer, and a path added to the defaults later covers projects that have a profile too. Environment variables win over the profile: `JAIL_MEMORY`, `JAIL_PIDS`, `JAIL_NETWORK`, `JAIL_ALLOWLIST`, `JAIL_MCP_SERVERS`, `JAIL_VARIANT` and `JAIL_SNAPSHOT` for one launch, and `JAIL_RO_PATHS` and `JAIL_WATCH_PATHS` still replace their whole list. `JAIL_PROFILES_DIR` moves the folder; a folder or a profile inside `$DEV_PROJECTS` (or a symlink into it) is refused.
+`ro_paths` and `watch_paths` are added to the default lists: a profile can protect more files, never fewer, and a path added to the defaults later covers projects that have a profile too. Environment variables win over the profile: `JAIL_MEMORY`, `JAIL_PIDS`, `JAIL_ALLOWLIST`, `JAIL_MCP_SERVERS`, `JAIL_VARIANT`, `JAIL_SNAPSHOT` and `JAIL_POSTGRES` for one launch, and `JAIL_RO_PATHS` and `JAIL_WATCH_PATHS` still replace their whole list. `JAIL_PROFILES_DIR` moves the folder; a folder or a profile inside `$DEV_PROJECTS` (or a symlink into it) is refused. The old `network` key (pasta or slirp4netns) stops `claude-jail` with the line to remove: both gave the jail a route to your LAN.
 
 #### A project's own allowlist
 
@@ -222,6 +223,18 @@ Anthropic is always included. tinyproxy reads a single filter file, so every dis
 
 Each of these proxies has an internal network of its own, `jail-internal-<hash>`, and the jails of that list run there instead of on `jail-internal`. Containers on one network reach each other by address, so on a shared network a process in one jail could send its traffic through another project's proxy and leave through that project's list. On its own network a jail reaches its own proxy and no other. The dependency cache joins the network on the first launch there. The proxy and its network stay up for the next launch: `make egress-prune` removes the ones no running `claude-jailed` uses, and `make egress` does too, so they come back from the new image. Its log is separate from the main proxy's: `make egress-log JAIL_PROXY=claude-proxy-<hash>`. `claude-jail` ignores the key, since it has a normal network anyway.
 
+### No LAN for claude-jail: the open proxy
+
+`claude-jail` has no route of its own. Each launch runs on an internal network made for it alone (`jail-session-<jail>-net`, no DNS), whose only other member is the open proxy, `claude-open-proxy`: Squid, built locally from Ubuntu's package by `make open-proxy` (part of `make all`). The jail gets `HTTPS_PROXY` and `HTTP_PROXY`, and Go, git over https, npm, pnpm, yarn, pip, curl and Claude itself go through it. It also gets `NODE_USE_ENV_PROXY=1`, so Node's own `fetch` and `http`, and corepack when it fetches a project's pnpm or yarn, go through it too.
+
+The proxy lets through any public host on ports 80 and 443 (CONNECT only to 443), and refuses every private, local or reserved address, in IPv4 and IPv6: `10/8`, `172.16/12`, `192.168/16` (your LAN and router), `100.64/10` (CGNAT, Tailscale), `127/8`, `169.254/16` (link-local and `host.containers.internal`, this host), multicast, documentation and benchmarking ranges, `fc00::/7`, `fe80::/10`, `::1`, NAT64 and 6to4. The check is on the address it connects to, after its own DNS lookup, so a public name that resolves to a private address (`192.168.1.1.nip.io`, DNS rebinding) is refused like the address, and so are `http://3232235777/` and other spellings of one. There are no exceptions: a project that needs a service on your LAN uses the dev container. The list is in `claude-jail/egress-hardening/squid.conf`.
+
+- **A network per launch.** One shared by every `claude-jail` would let one jail reach the dev server or the database of another; here each one sees the proxy and nothing else. The launcher connects the proxy to it before the jail starts and disconnects it at exit; a network left by a launcher that died is removed by the next launch.
+- **The proxy alone on its way out.** It goes out through a network of its own, `jail-open-egress`, with no other container: the allowlist proxies of `claude-jailed`, the MCP servers' proxies, the cache and the API key proxy cannot use it to get around their lists. It runs read-only, as Squid's own unprivileged user, without capabilities, with a memory and a process limit, and keeps nothing: no cache, no `Via` or `X-Forwarded-For` header.
+- **Its log.** One line per request, allowed (`TCP_TUNNEL/200`) or refused (`TCP_DENIED/403`): `podman logs -f claude-open-proxy`.
+- **What no longer works.** Anything that is not HTTP or HTTPS through a proxy: `git` over ssh, a database or an API on another port on the internet, ports other than 80 and 443, and tools that ignore `HTTPS_PROXY` (a Node too old to know `NODE_USE_ENV_PROXY`, which the jail's Node 24 does, or a tool with its own HTTP client). The jail never had the credentials for most of those anyway.
+- **Updating it.** `make open-proxy` builds and starts it again (with `NO_CACHE=1` for Ubuntu's latest Squid); it refuses while a `claude-jail` runs, since replacing the proxy would cut that session off.
+
 ### What works in each mode
 
 | | `claude-jail` | `claude-jailed` (after `make egress`) | `claude-jailed` (`make egress` + `make caches`) | `claude-jailed` (after `make egress-dev`) |
@@ -231,7 +244,10 @@ Each of these proxies has an internal network of its own, `jail-internal-<hash>`
 | `go mod download`, `npm install`, `npx`, pnpm, yarn | yes | **no** | yes | yes |
 | `git clone`, Go modules that are not on proxy.golang.org | yes | **no** | **no** | yes |
 | MCP servers from `make mcp-up` (`mcp =` in the profile) | no | yes | yes | yes |
-| Direct route to the internet | yes | no | no | no |
+| A PostgreSQL of its own (`postgres =` in the profile) | yes | yes | yes | yes |
+| The public internet | yes, through the open proxy (ports 80 and 443) | no | no | no |
+| Your LAN, your router, this host | **no** | no | no | no |
+| Direct route anywhere | no | no | no | no |
 
 The default jail image ships the Go toolchain and Node 24 (npm, plus pnpm and yarn through corepack), so Claude can run the type checks, linters and tests of Go, React and Vue projects; a PHP project picks the `php` variant (see [Image variants](#image-variants)). With the strict allowlist alone, `go mod download`, `npm install` and corepack's first download of pnpm or yarn fail, because `proxy.golang.org`, `sum.golang.org` and `registry.npmjs.org` are not on it. The dependency cache (`make caches`, below) fixes that without adding them. `git clone` needs `github.com`: only `make egress-dev` allows it (see the security trade-off documented in `allowlist-dev`).
 
@@ -391,6 +407,42 @@ Put `NAME=value` lines in the file (taken as they are: no quotes, no `$` expansi
 - **The dev container can pass them on.** Anything running in it can read its environment, and can write a value into the project, where the jail would read it. `podman inspect` shows them to anyone who can use your podman.
 - **Not tried with Gateway yet.** podman honours `--env-file` in `runArgs` (the integration tests run the dev container that way), and JetBrains documents `${localEnv:...}` in `devcontainer.json`, but whether Gateway passes `--env-file` on has not been checked. After the first rebuild, `podman exec <container> printenv <NAME>` tells you: if it prints nothing, Gateway dropped the line.
 
+### A database for each session
+
+A project whose tests or app need PostgreSQL gets one for each launch, so Claude can run the integration tests and start the app on its own, without touching your development database and without podman in the jail. In the project's profile:
+
+```ini
+# The image tag of docker.io/library/postgres, pinned by digest.
+postgres = 18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+# The database the image creates (default app), and its owner (default: the same).
+postgres_db = portal
+postgres_user = portal
+# The host name in the URL (default postgres).
+postgres_alias = postgres
+# NAME: a URL of postgres_db; NAME=<db>: another database, created empty.
+postgres_env = DATABASE_URL TEST_DATABASE_URL=portal_test
+# Optional: its .sql and .sh files run once, mounted read-only.
+postgres_init = deploy/postgres/init
+# The data is in memory too (default 2g).
+postgres_memory = 2g
+```
+
+```
+PostgreSQL: 18.6@sha256:..., database portal as portal, reached as postgres (DATABASE_URL TEST_DATABASE_URL)
+PostgreSQL: starting claude-portal-41234-postgres...
+PostgreSQL: ready, postgres:5432 for this launch only (DATABASE_URL TEST_DATABASE_URL); removed when the jail exits.
+```
+
+Inside the jail, `DATABASE_URL` is `postgres://portal:<password>@postgres:5432/portal?sslmode=disable`, and `TEST_DATABASE_URL` the same with `portal_test`.
+
+- **Its own, and only for this launch.** The launcher starts the server before the jail and removes it, and its networks, when the jail exits, after an error or a Ctrl-C too. A launch whose launcher died (`kill -9`, a reboot) leaves them behind; the next launch with a database removes them (label `dev-infra.session-pid`, the launcher's PID, no longer running). The data is in a tmpfs: every session starts from an empty database plus `postgres_init`, and nothing stays on disk. Migrations run by your app or tests start from scratch each time, which is what they should be able to do.
+- **Reached by this jail only.** The server is on an internal network of its own for this launch (`jail-session-<jail>-svc`), with no route out, no DNS and no other container on it. It publishes no port on your host. The jail finds it through `/etc/hosts`.
+- **Locked down.** It runs as the image's `postgres` user, without capabilities, with `no-new-privileges`, a memory limit (no swap) and a process limit.
+- **A password per launch.** Random, 48 hex characters, made for this launch. It reaches the jail only in the variables of `postgres_env`, passed by name (`-e DATABASE_URL`), so it is never on a command line, in a file or in the launcher's output. `podman inspect` shows it, as it shows any container's environment.
+- **Next to the proxy's network, never on it.** `claude-jail` stays on the network of its open proxy and `claude-jailed` on the one of its allowlist proxy; each joins the server's network as well, and reaches the server directly (it is in `NO_PROXY`). No proxy is on the server's network, so the server has no way out at all.
+- **Your project's `.env`.** A Makefile that does `set -a; . ./.env`, or an app that loads `.env` over the environment, replaces the launch's `DATABASE_URL` with yours, and points Claude at a host it cannot reach. The launcher says so when it finds a `.env` (not `.env.example`, `.sample` or `.dist`) that sets one of the variables. Fix it in the project: let a variable that is already set win over `.env`.
+- **Only PostgreSQL, for now.** Testcontainers, `docker compose` and anything else that needs podman inside the jail still do not work there: run those in the dev container.
+
 ### Snapshots
 
 With `snapshot = on` in a project's profile (or `JAIL_SNAPSHOT=on` for one launch), both launchers save the project before the jail starts, and tell you at exit how to go back:
@@ -402,7 +454,7 @@ Snapshot: ~/.local/share/dev-infra/snapshots/acme/api/20261127-093000.tar.gz (4.
    To go back to it: make restore-snapshot PROJECT='/home/you/dev/projects/acme/api'
 ```
 
-- **What it saves.** The whole project folder, `.git` included, so uncommitted work and a `git reset --hard` or a deleted `.git` can be undone. It leaves out `node_modules` and `vendor` at any depth (`JAIL_SNAPSHOT_EXCLUDE` changes the list). Symlinks are saved as links, never followed.
+- **What it saves.** The whole project folder, `.git` included, so uncommitted work and a `git reset --hard` or a deleted `.git` can be undone. It leaves out `node_modules`, `vendor` and `.pnpm-store` (pnpm puts its store at the root of a project on another filesystem than your home) at any depth (`JAIL_SNAPSHOT_EXCLUDE` changes the list). Symlinks are saved as links, never followed.
 - **Where.** In `~/.local/share/dev-infra/snapshots/<project>/` (`JAIL_SNAPSHOTS_DIR`), outside every project: a copy inside the project could be deleted by the session it is meant to undo. Mode 600 in a folder only you can open, since it holds whatever the project holds, `.env` files too. The newest 5 of each project are kept (`JAIL_SNAPSHOT_KEEP`).
 - **How.** With `tar` on the host, not with git. git reads the project's `.git/config`, which the jail may have written: a `core.fsmonitor` or a `clean` filter there would run on your machine.
 - **Going back.** `make snapshots PROJECT=<path>` lists them, and `make restore-snapshot PROJECT=<path> [SNAPSHOT=<name>]` puts one back, the newest by default. It deletes nothing. It unpacks the snapshot into an empty folder, moves `node_modules` and `vendor` over from the project as it is now, and swaps the two folders. Those two folders are the one part a restore does not undo: if you do not trust what the session did to them, delete them and install again in the dev container. The names in the project are what the session left, so they are not trusted: a folder only moves into a real folder of the restored tree, never through a symlink the snapshot holds, and never from outside the project. What it replaced goes to the snapshots folder as `replaced-<date>-<time>`, for you to look at, then delete. It refuses while a Claude jail (label `dev-infra.project`) or a dev container (label `devcontainer.local_folder`) runs on the project, on a folder inside it or on one that contains it, since either would keep working on the old files.
@@ -537,7 +589,7 @@ make claude-auth NO_CACHE=1          # the API key proxy (nginx), if you use it
 - **Snapshots are copies of your project.** `snapshot = on` writes the project, `.env` files and all, to `~/.local/share/dev-infra/snapshots`, mode 600, outside every project; they are kept until five newer ones replace them, or you delete them (see [Snapshots](#snapshots)).
 - **Secrets stay out of the jail, not out of the dev container.** `make secrets` keeps them on the host, outside every project, mode 600, and only the dev container or MCP server they belong to gets them (see [Secrets](#secrets)). The dev container is not a vault: its processes read them, and the project it shares with the jail is one write away.
 - **An MCP server is code you run on behalf of every project that lists it.** It gets no project, no route out but its own allowlist, and only the jails that list it can reach it (see [MCP servers](#mcp-servers)). But what it does with a request is up to it: a server that fetches URLs lets Claude reach every host on that server's allowlist, so keep that list as short as the tools need. Its image comes from its own Containerfile; the one shipped here installs an exact version of the package and its dependencies from a lockfile, with their checksums, and runs no install script.
-- **The normal-network mode (`claude-jail`) can reach your LAN** and, depending on the podman network backend, services on the host. Use `claude-jailed` for anything you do not trust.
+- **`claude-jail` reaches the whole public internet.** Never your LAN or this host (see [No LAN for claude-jail](#no-lan-for-claude-jail-the-open-proxy)), but anything public on ports 80 and 443: a prompt injection can still send what the jail can read to any website. Use `claude-jailed` for anything you do not trust.
 
 ## Compared with Claude Code's own isolation
 

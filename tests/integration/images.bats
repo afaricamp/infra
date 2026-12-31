@@ -10,9 +10,11 @@ setup_file() {
   local v
   build_jail_image
   for v in go node php; do build_jail_image "$v"; done
+  start_open_proxy
 }
 
 teardown_file() {
+  remove_open_proxy
   remove_test_volumes
 }
 

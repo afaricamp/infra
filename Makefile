@@ -50,6 +50,9 @@ JAIL_CACHE_IMAGE   ?= claude-dep-cache
 JAIL_CACHE_VOLUME  := $(JAIL_VOLUME_PREFIX)-depcache
 JAIL_AUTH          ?= claude-auth
 JAIL_AUTH_IMAGE    ?= claude-auth-proxy
+JAIL_OPEN_PROXY    ?= claude-open-proxy
+JAIL_OPEN_PROXY_IMAGE ?= localhost/claude-open-proxy:latest
+JAIL_NET_OPEN_EGRESS  ?= jail-open-egress
 JAIL_PERSONAL_SKILLS_DIR ?= $(CURDIR)/personal-skills
 JAIL_MCP_PREFIX    ?= claude-mcp
 JAIL_MCP_DIR       ?= $(CURDIR)/mcp
@@ -114,11 +117,11 @@ SCRIPTS        := dev.sh doctor.sh bump-images.sh claude-jail/common.sh claude-j
                   claude-jail/egress-hardening/setup-caches.sh claude-jail/egress-hardening/cache-entrypoint.sh \
                   claude-jail/egress-hardening/setup-auth.sh claude-jail/egress-hardening/auth-entrypoint.sh \
                   claude-jail/egress-hardening/prune-proxies.sh claude-jail/egress-hardening/mcp-servers.sh \
-                  claude-jail/egress-hardening/launch_claude_jailed.sh \
+                  claude-jail/egress-hardening/launch_claude_jailed.sh claude-jail/egress-hardening/setup-open-proxy.sh \
                   tests/static/policy.sh tests/ci/setup-rootless-podman.sh tests/ci/claude-smoke.sh \
                   tests/unit/stubs/podman \
                   tests/integration/fixtures/claude-stub
-CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy \
+CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Containerfile.proxy claude-jail/egress-hardening/Containerfile.open \
                   claude-jail/egress-hardening/Containerfile.cache claude-jail/egress-hardening/Containerfile.auth \
                   $(wildcard devcontainers/*/Containerfile) $(wildcard mcp/*/Containerfile) \
                   $(wildcard agents/*/Containerfile) $(wildcard tests/integration/fixtures/agents/*/Containerfile) \
@@ -144,7 +147,7 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
-all: check-deps download-claude build aliases ## Full install (no sudo needed)
+all: check-deps download-claude build open-proxy aliases ## Full install (no sudo needed)
 	@echo ""
 	@echo ">> All set. Remember 'make podman-setup' (once, with sudo) if you haven't yet."
 
@@ -304,6 +307,10 @@ build-react: ## Build the React/Node dev container image
 
 build-vue: ## Build the Vue/Node dev container image
 	podman build $(BUILD_FLAGS) -t localhost/devcontainer-vue:latest "$(DEVCONTAINERS)/vue"
+
+open-proxy: ## Build and start the open proxy of claude-jail: the public internet, never your LAN or this host
+	$(NO_CACHE_ENV) JAIL_OPEN_PROXY="$(JAIL_OPEN_PROXY)" JAIL_OPEN_PROXY_IMAGE="$(JAIL_OPEN_PROXY_IMAGE)" \
+	  JAIL_NET_OPEN_EGRESS="$(JAIL_NET_OPEN_EGRESS)" "$(CLAUDE_JAIL)/egress-hardening/setup-open-proxy.sh"
 
 egress: ## Start the egress allowlist proxy (strict: Anthropic only)
 	$(NO_CACHE_ENV) "$(CLAUDE_JAIL)/egress-hardening/setup-egress.sh"
@@ -653,7 +660,7 @@ test-integration: ## Level 3: real rootless podman (TESTS=<files> to pick, needs
 clean-images: ## Remove the built images (leaves volumes and data alone)
 	-@img="$(JAIL_IMAGE)"; tag=""; case "$${img##*/}" in *:*) tag=":$${img##*:}"; img="$${img%:*}";; esac; \
 	 for v in go node php; do podman image exists "$$img-$$v$$tag" && podman rmi "$$img-$$v$$tag"; done; true
-	-podman rmi $(JAIL_IMAGE) $(JAIL_PROXY_IMAGE) $(JAIL_CACHE_IMAGE) $(JAIL_AUTH_IMAGE) \
+	-podman rmi $(JAIL_IMAGE) $(JAIL_PROXY_IMAGE) $(JAIL_CACHE_IMAGE) $(JAIL_AUTH_IMAGE) $(JAIL_OPEN_PROXY_IMAGE) \
 	  localhost/devcontainer-go:latest localhost/devcontainer-php:latest \
 	  localhost/devcontainer-react:latest localhost/devcontainer-vue:latest \
 	  $(foreach n,$(MCP_NAMES),localhost/$(JAIL_MCP_PREFIX)-$(n):latest) \
