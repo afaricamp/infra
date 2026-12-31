@@ -311,6 +311,9 @@ JAIL_RO_NESTED_DEPTH="${JAIL_RO_NESTED_DEPTH:-4}"
 # Paths the exit report watches besides JAIL_WATCH_PATHS, found by the scan:
 # whole paths, relative to the project, never split or globbed.
 JAIL_WATCH_MORE=()
+# Every path the launcher tried to mount read-only, there or not: the exit
+# report lists the ones that appear, or that are a symlink and change.
+JAIL_WATCH_RO=()
 
 # jail_ro_add REL: mount the project's REL read-only, if it exists and is not
 # queued yet. Uses jail_project_flags's locals 'here', 'ro_rels' and
@@ -330,6 +333,7 @@ jail_ro_add() {
     */../*) jail_die "the read-only path '$1' leads out of the project." \
       "Check JAIL_RO_PATHS, or ro_paths in the project's profile." ;;
   esac
+  JAIL_WATCH_RO+=("$1")
   [ -e "$here/$1" ] || return 0
   real="$(readlink -f "$here/$1")"
   case "$real/" in
@@ -460,19 +464,31 @@ jail_ro_gitfile() {
   esac
 }
 
+# jail_find_nested DIR and jail_find_modules DIR: what the nested scan looks
+# for in the project DIR, as absolute paths ending in NUL. The launch mounts
+# what they find; the exit report runs them again to list what is new.
+jail_find_nested() {
+  # "$1/." so the project's own name never matches a pruned name.
+  find "$1/." -maxdepth "$JAIL_RO_NESTED_DEPTH" \
+    \( -name node_modules -o -name vendor \) -prune -o \
+    \( -name .devcontainer -o -name .git \) -print0 -prune 2>/dev/null
+}
+# Submodules keep their git directories under .git/modules/<name>.
+jail_find_modules() {
+  [ -d "$1/.git/modules" ] || return 0
+  find "$1/.git/modules" -maxdepth $((JAIL_RO_NESTED_DEPTH * 2)) \
+    \( -type d -name hooks -o -type f -name config -o \
+       -type l \( -name hooks -o -name config \) \) -print0 -prune 2>/dev/null
+}
+
 # jail_ro_scan: the nested scan described above JAIL_RO_NESTED_DEPTH.
 jail_ro_scan() {
   local p
-  # Submodules keep their git directories under .git/modules/<name>.
-  if [ -d "$here/.git/modules" ]; then
-    while IFS= read -r p; do
-      jail_ro_add "${p#"$here"/}"
-    done < <(find "$here/.git/modules" -maxdepth $((JAIL_RO_NESTED_DEPTH * 2)) \
-               \( -type d -name hooks -o -type f -name config \) -print -prune 2>/dev/null)
-  fi
+  while IFS= read -r -d '' p; do
+    jail_ro_add "${p#"$here"/}"
+  done < <(jail_find_modules "$here")
 
-  # "$here/." so the project's own name never matches a pruned name.
-  while IFS= read -r p; do
+  while IFS= read -r -d '' p; do
     p="${p#"$here"/./}"
     case "$p" in
       .devcontainer) ;;                              # top level: JAIL_RO_PATHS
@@ -490,9 +506,7 @@ jail_ro_scan() {
           jail_ro_gitfile "$p"
         fi ;;
     esac
-  done < <(find "$here/." -maxdepth "$JAIL_RO_NESTED_DEPTH" \
-             \( -name node_modules -o -name vendor \) -prune -o \
-             \( -name .devcontainer -o -name .git \) -print -prune 2>/dev/null)
+  done < <(jail_find_nested "$here")
 }
 
 # jail_bind SRC DST [OPTION]: add a bind mount to JAIL_PROJECT_FLAGS. OPTION is
@@ -550,7 +564,7 @@ jail_project_flags() {
   # The label tells 'make restore-snapshot' a jail is using this project.
   JAIL_PROJECT_FLAGS=(--label "dev-infra.project=$here")
   jail_bind "$here" "$JAIL_HOME/project" z
-  JAIL_WATCH_MORE=()
+  JAIL_WATCH_MORE=() JAIL_WATCH_RO=()
   for p in $JAIL_RO_PATHS; do jail_ro_add "$p"; done
   case "$JAIL_RO_NESTED_DEPTH" in
     ''|*[!0-9]*) jail_die "JAIL_RO_NESTED_DEPTH must be a number (got '$JAIL_RO_NESTED_DEPTH')." ;;
@@ -658,6 +672,10 @@ fi
 # .claude/settings.local.json, which stays writable on purpose. The scan adds
 # what git's own files name (JAIL_WATCH_MORE: a core.hooksPath folder, an
 # included config), which may not exist yet either.
+# Every read-only path, nested ones included, is also watched as a whole: one
+# that appears during the session gets one line ('created .idea/'), unless its
+# files are listed already. What is inside a .idea or .vscode that was there
+# at launch is not compared: the jail cannot write it, but your IDE does.
 JAIL_DEFAULT_WATCH_PATHS="Makefile GNUmakefile makefile package.json composer.json go.mod .envrc .github/workflows *.sh .git/hooks .git/config .git/config.worktree .git/commondir .gitmodules .claude/settings.json .claude/settings.local.json .mcp.json .devcontainer .devcontainer.json"
 
 # jail_sha256: the SHA-256 of stdin, with whatever this host has.
@@ -668,32 +686,112 @@ jail_sha256() {
   fi
 }
 
-# jail_watch_snapshot DIR: one line per watched file, "path<TAB>mode<TAB>sha256",
-# sorted by path. mode is x for executable files, - otherwise. A file found
-# under two names is listed once, by inode: on a case-insensitive file system
-# (the macOS default) 'makefile' and 'Makefile' are the same file.
+# jail_watch_files: the watched files and symlinks under the current folder,
+# each ending in NUL. A symlink is listed, never followed into a folder: it
+# can lead anywhere on the host.
+jail_watch_files() {
+  local p f
+  {
+    for p in $JAIL_WATCH_PATHS; do
+      for f in $p; do printf '%s\0' "$f"; done
+    done
+    for f in ${JAIL_WATCH_MORE[@]+"${JAIL_WATCH_MORE[@]}"}; do printf '%s\0' "$f"; done
+  } | while IFS= read -r -d '' f; do
+    if [ -L "$f" ] || [ -f "$f" ]; then printf '%s\0' "$f"
+    elif [ -d "$f" ]; then find "$f" \( -type f -o -type l \) -print0 2>/dev/null || true
+    fi
+  done
+}
+
+# jail_watch_roots: the paths watched as a whole, each ending in NUL: the
+# read-only ones of this launch, and what the nested scan finds now.
+jail_watch_roots() {
+  local p
+  for p in ${JAIL_WATCH_RO[@]+"${JAIL_WATCH_RO[@]}"}; do printf '%s\0' "$p"; done
+  [ "$JAIL_RO_NESTED_DEPTH" -gt 0 ] || return 0
+  { jail_find_nested "$PWD" || true; jail_find_modules "$PWD" || true; } |
+    while IFS= read -r -d '' p; do
+      p="${p#"$PWD"/}"
+      printf '%s\0' "${p#./}"
+    done
+}
+
+# jail_watch_hash FILE: its SHA-256, or a word when the host cannot read it.
+# Nothing here may fail: the launchers run with 'set -e', and a 'chmod 000' in
+# the jail would cut the report short.
+jail_watch_hash() {
+  if [ -r "$1" ]; then jail_sha256 < "$1"; else echo unreadable; fi
+}
+
+# jail_watch_snapshot DIR: what the report compares, one line per entry:
+#   F<TAB>path<TAB>type<TAB>link target<TAB>sha256   a watched file
+#   R<TAB>path<TAB>type<TAB>link target<TAB>         a path watched as a whole
+# type is l (symlink), d (folder), x (executable file) or - (other). The hash
+# of a symlink is that of the file it leads to, when that is in the project.
+# Names come from the jail: control characters, which could break the lines or
+# reach your terminal, become '?'.
+# A file found under two names that only differ in case is listed once, by
+# inode: on a case-insensitive file system (the macOS default) 'makefile' and
+# 'Makefile' are the same file. A hard link has the inode too, but another
+# name, and stays.
 jail_watch_snapshot() {
   (
     cd "$1" || exit 0
-    {
-      for p in $JAIL_WATCH_PATHS; do
-        for f in $p; do
-          if [ -d "$f" ]; then find "$f" -type f; elif [ -f "$f" ]; then printf '%s\n' "$f"; fi
-        done
-      done
-      for f in ${JAIL_WATCH_MORE[@]+"${JAIL_WATCH_MORE[@]}"}; do
-        if [ -d "$f" ]; then find "$f" -type f; elif [ -f "$f" ]; then printf '%s\n' "$f"; fi
-      done
-    } | while IFS= read -r f; do
+    jail_watch_files | while IFS= read -r -d '' f; do
+      t=- to="" sum=""
+      if [ -L "$f" ]; then
+        t=l to="$(readlink "$f")"
+        case "$(readlink -f "$f" 2>/dev/null)" in
+          "$PWD"/*) [ ! -f "$f" ] || sum="$(jail_watch_hash "$f")" ;;
+        esac
+      else
+        [ ! -x "$f" ] || t=x
+        sum="$(jail_watch_hash "$f")"
+      fi
       # 'ls -di' is the portable way to read an inode ('stat' takes different
       # flags on GNU and BSD); only the number is used, never the name.
       # shellcheck disable=SC2012
-      printf '%s\t%s\n' "$(ls -di -- "$f" | awk '{ print $1 }')" "$f"
-    done | awk -F'\t' '!seen[$1]++ { print $2 }' | sort | while IFS= read -r f; do
-      m=-; [ -x "$f" ] && m=x
-      printf '%s\t%s\t%s\n' "$f" "$m" "$(jail_sha256 < "$f")"
+      printf '%s\tF\t%s\t%s\t%s\t%s\n' "$(ls -di -- "$f" | awk 'NR == 1 { print $1 }')" \
+        "${f//[[:cntrl:]]/?}" "$t" "${to//[[:cntrl:]]/?}" "$sum"
+    done | awk -F'\t' '!seen[$1 FS tolower($3)]++ { sub(/^[^\t]*\t/, ""); print }'
+    jail_watch_roots | while IFS= read -r -d '' f; do
+      t=- to=""
+      if [ -L "$f" ]; then t=l to="$(readlink "$f")"
+      elif [ -d "$f" ]; then t=d
+      elif [ ! -e "$f" ]; then continue
+      fi
+      printf 'R\t%s\t%s\t%s\t\n' "${f//[[:cntrl:]]/?}" "$t" "${to//[[:cntrl:]]/?}"
     done
-  )
+  ) | sort -u
+}
+
+# jail_watch_compare BEFORE: compare that snapshot with the one on stdin, one
+# line per change: "path<TAB>what happened<TAB>link target". A path watched as
+# a whole is left out when its files, or itself, are listed already.
+jail_watch_compare() {
+  awk -F'\t' '
+    { key = $1 FS $2; state = $3 FS $4 FS $5 }
+    side == "before" { before[key] = state; next }
+    { after[key] = state }
+    END {
+      for (pass = 1; pass <= 2; pass++) {
+        kind = pass == 1 ? "F" : "R"
+        split("", verbs)
+        for (key in after) if (substr(key, 1, 1) == kind && before[key] != after[key])
+          verbs[key] = before[key] != "" ? "changed" : "created"
+        for (key in before) if (substr(key, 1, 1) == kind && before[key] != "" && !(key in after))
+          verbs[key] = "deleted"
+        for (key in verbs) {
+          path = substr(key, 3)
+          split((verbs[key] == "deleted") ? before[key] : after[key], part, FS)
+          if (kind == "R" && ((path in out) || (part[1] != "l" && (path in inside)))) continue
+          out[path] = path (part[1] == "d" ? "/" : "") FS verbs[key] FS part[2]
+          if (kind == "F") while (sub(/\/[^\/]*$/, "", path)) inside[path] = 1
+        }
+      }
+      for (path in out) print out[path]
+    }
+  ' side=before "$1" side=after - | sort
 }
 
 # jail_watch_start: snapshot now, report from an EXIT trap. Call it right
@@ -719,21 +817,19 @@ jail_watch_start() {
 jail_watch_report() {
   local changes=""
   if [ -n "${JAIL_WATCH_BEFORE:-}" ] && [ -f "$JAIL_WATCH_BEFORE" ]; then
-    changes="$(jail_watch_snapshot "$JAIL_WATCH_DIR" | awk -F'\t' '
-      NR == FNR { before[$1] = $2 FS $3; next }
-      { seen[$1] = 1
-        if (!($1 in before)) print $1 "\tcreated"
-        else if (before[$1] != $2 FS $3) print $1 "\tchanged" }
-      END { for (p in before) if (!(p in seen)) print p "\tdeleted" }
-    ' "$JAIL_WATCH_BEFORE" - | sort)"
+    changes="$(jail_watch_snapshot "$JAIL_WATCH_DIR" | jail_watch_compare "$JAIL_WATCH_BEFORE")"
     rm -f -- "$JAIL_WATCH_BEFORE"
   fi
   if [ -n "$changes" ]; then
     {
       echo ""
       echo ">> Claude changed files that your host runs (make, npm scripts, git hooks,"
-      echo "   direnv, CI). Review them before you run anything from this project:"
-      printf '%s\n' "$changes" | awk -F'\t' '{ printf "     %-8s %s\n", $2, $1 }'
+      echo "   direnv, CI, your editor). Review them before you run anything from this"
+      echo "   project or open it in your editor:"
+      printf '%s\n' "$changes" | awk -F'\t' '
+        $3 == "" { printf "     %-8s %s\n", $2, $1; next }
+        { links = links sprintf("     %-8s %s -> %s\n", $2, $1, $3) }
+        END { if (links != "") printf "   Symlinks, and where they lead:\n%s", links }'
       if printf '%s\n' "$changes" | grep -qE '(^|/)\.git/(commondir|config\.worktree)'$'\t'; then
         echo "   .git/commondir and .git/config.worktree change where git on your host reads"
         echo "   its config and hooks from: look at them before you run git in this project."

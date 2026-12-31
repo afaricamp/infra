@@ -151,6 +151,126 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   [ "$(grep -ciE '^ +changed +makefile$' <<<"$output")" -eq 1 ]
 }
 
+# reported VERB PATH: the report has that line, whole.
+reported() {
+  awk -v want="$1 $2" '{ $1 = $1 } $0 == want { found = 1 } END { exit !found }' <<<"$output" && return 0
+  printf 'expected the line: %s %s\nin: %s\n' "$1" "$2" "$output" >&2
+  return 1
+}
+
+@test "watch: a .vscode, .idea or nested .devcontainer Claude creates is listed, one line each" {
+  mkdir -p "$PROJ/api" "$PROJ/web/node_modules"
+  export STUB_RUN_EFFECT='mkdir -p .idea/runConfigurations .vscode api/.devcontainer web/node_modules/.devcontainer;
+    echo x > .idea/workspace.xml; echo x > .idea/runConfigurations/a.xml; echo "{}" > .vscode/tasks.json;
+    echo "{}" > api/.devcontainer/devcontainer.json'
+  launch
+  [ "$status" -eq 0 ]
+  reported created .idea/
+  reported created .vscode/
+  reported created api/.devcontainer/
+  [ "$(grep -c '^     ' <<<"$output")" -eq 3 ]
+}
+
+@test "watch: what your IDE writes in a .idea that was there at launch is not listed" {
+  mkdir -p "$PROJ/.idea" "$PROJ/api/.devcontainer"
+  export STUB_RUN_EFFECT='echo x > .idea/workspace.xml'
+  launch
+  [ "$status" -eq 0 ]
+  not grep -q 'Claude changed files' <<<"$output"
+}
+
+@test "watch: a path of the profile's ro_paths that Claude creates is listed" {
+  JAIL_RO_PATHS='deploy/hooks' STUB_RUN_EFFECT='mkdir -p deploy/hooks' launch
+  [ "$status" -eq 0 ]
+  reported created deploy/hooks/
+}
+
+@test "watch: a symlink is listed with where it leads, also in place of a file or a folder" {
+  mkdir -p "$PROJ/api"
+  echo 'all:' > "$PROJ/Makefile"
+  export STUB_RUN_EFFECT='ln -s ../../tools/run.sh .git/hooks/pre-commit; ln -s /nowhere/dc .devcontainer;
+    ln -s /nowhere/idea .idea; ln -s ../other api/.devcontainer; rm Makefile; ln -s build.mk Makefile'
+  launch
+  [ "$status" -eq 0 ]
+  contains "$output" "Symlinks, and where they lead:"
+  reported created '.git/hooks/pre-commit -> ../../tools/run.sh'
+  reported created '.devcontainer -> /nowhere/dc'
+  reported created '.idea -> /nowhere/idea'
+  reported created 'api/.devcontainer -> ../other'
+  reported changed 'Makefile -> build.mk'
+  [ "$(grep -c '^     ' <<<"$output")" -eq 5 ]
+}
+
+@test "watch: a symlink that was there is listed when it leads elsewhere, or its file in the project changes" {
+  mkdir -p "$PROJ/one" "$PROJ/two" "$PROJ/build"
+  echo 'all:' > "$PROJ/build/Makefile"
+  ln -s build/Makefile "$PROJ/Makefile"
+  ln -s one "$PROJ/.idea"
+  ln -s one "$PROJ/.vscode"
+  export STUB_RUN_EFFECT='rm .idea; ln -s two .idea; echo x >> build/Makefile'
+  launch
+  [ "$status" -eq 0 ]
+  reported changed '.idea -> two'
+  reported changed 'Makefile -> build/Makefile'
+  not grep -q '\.vscode' <<<"$output"
+}
+
+@test "watch: new git directories are listed, and a commondir in a nested repository" {
+  mkdir -p "$PROJ/api/.git/hooks" "$PROJ/lib" "$PROJ/.git/modules/old"
+  echo '[core]' > "$PROJ/api/.git/config"
+  export STUB_RUN_EFFECT='echo ../.alt > api/.git/commondir; echo "gitdir: ../x" > lib/.git;
+    mkdir -p new/.git .git/modules/m/hooks; echo "[core]" > .git/modules/m/config'
+  launch
+  [ "$status" -eq 0 ]
+  reported created api/.git/commondir
+  reported created lib/.git
+  reported created new/.git/
+  reported created .git/modules/m/hooks/
+  reported created .git/modules/m/config
+  contains "$output" "change where git on your host reads"
+}
+
+@test "watch: a project with no watched file at launch gets its new files as created" {
+  rm -r "$PROJ/.git"
+  export STUB_RUN_EFFECT='echo "all:" > Makefile'
+  launch
+  [ "$status" -eq 0 ]
+  reported created Makefile
+}
+
+@test "watch: a hook that is a hard link to another watched file is listed" {
+  echo 'echo hi' > "$PROJ/build.sh"
+  export STUB_RUN_EFFECT='ln build.sh .git/hooks/pre-commit'
+  launch
+  [ "$status" -eq 0 ]
+  reported created .git/hooks/pre-commit
+  not grep -q 'build.sh' <<<"$output"
+}
+
+@test "watch: files and folders the host cannot read stop neither the launch nor the report" {
+  mkdir -p "$PROJ/data" "$PROJ/.github/workflows/sub"
+  echo x > "$PROJ/a.sh"
+  echo x > "$PROJ/build.sh"
+  chmod 000 "$PROJ/data" "$PROJ/.github/workflows/sub" "$PROJ/a.sh"
+  export STUB_RUN_EFFECT='chmod 000 build.sh; mkdir .idea; echo x > z.sh'
+  launch
+  chmod 755 "$PROJ/data" "$PROJ/.github/workflows/sub"
+  [ "$status" -eq 0 ]
+  podman_ran
+  reported created .idea/
+  reported created z.sh
+  not grep -qi 'permission denied' <<<"$output"
+}
+
+@test "watch: control characters in a name or a link's target do not reach the terminal" {
+  export STUB_RUN_EFFECT='ln -s "$(printf "a\033[2Kb\nc")" .idea; echo x > ".git/hooks/$(printf "x\033[2K\ny")"'
+  launch
+  [ "$status" -eq 0 ]
+  reported created '.idea -> a?[2Kb?c'
+  reported created '.git/hooks/x?[2K?y'
+  not grep -q "$(printf '\033')" <<<"$output"
+}
+
 @test "watch: Claude's exit code is kept, and the report still runs" {
   echo 'all:' > "$PROJ/Makefile"
   export STUB_RUN_EFFECT='echo changed >> Makefile' STUB_RUN_EXIT=3
