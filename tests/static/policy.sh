@@ -239,10 +239,34 @@ while IFS= read -r line; do
        fi ;;
   esac
 done < <(grep -H -E '^[[:space:]]*(-[[:space:]]*)?uses:' .github/workflows/*.yml)
+# A ref given to a checkout of another repository is a commit SHA too.
+while IFS= read -r line; do
+  ref="$(printf '%s\n' "${line#*:}" | sed -E 's/.*ref:[[:space:]]*([^[:space:]#]+).*/\1/')"
+  check "checkout ref $ref is a commit SHA (${line%%:*})" grep -qE '^[0-9a-f]{40}$' <<<"$ref"
+done < <(grep -H -E '^[[:space:]]+ref:' .github/workflows/*.yml)
 for f in .github/workflows/*.yml; do
   checkouts="$(grep -c 'uses: actions/checkout@' "$f" || true)"
   persist="$(grep -c 'persist-credentials: false' "$f" || true)"
   check "$f: every checkout sets persist-credentials: false ($persist/$checkouts)" [ "$checkouts" -eq "$persist" ]
+done
+
+# tests.yml names the integration files and the dev container types by hand
+# (a job's name can be a required check, so it is not generated): every
+# tests/integration/*.bats runs in integration-jail, devcontainers.bats in the
+# matrix, and the matrix has every devcontainers/<type>/.
+it_line="$(grep -E 'make test-integration TESTS="' .github/workflows/tests.yml || true)"
+for f in tests/integration/*.bats; do
+  case "$f" in
+    tests/integration/devcontainers.bats)
+      check "tests.yml runs $f in the dev container matrix" \
+        grep -qF 'make test-integration TESTS=tests/integration/devcontainers.bats' .github/workflows/tests.yml ;;
+    *) check "tests.yml runs $f in integration-jail" grep -qF -- "$f" <<<"$it_line" ;;
+  esac
+done
+dc_matrix="$(sed -nE 's/^[[:space:]]+type:[[:space:]]*\[(.*)\][[:space:]]*$/\1/p' .github/workflows/tests.yml | tr -d ' ')"
+for d in devcontainers/*/; do
+  t="$(basename "$d")"
+  check "tests.yml's dev container matrix has $t" grep -qE "(^|,)$t(,|\$)" <<<"$dc_matrix"
 done
 
 # The devkit plugin follows devkit/README.md: names, descriptions, no fields

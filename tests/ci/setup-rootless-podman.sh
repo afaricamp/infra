@@ -14,9 +14,25 @@ if [ "${GITHUB_ACTIONS:-}" != true ]; then
   exit 1
 fi
 
+# apt_get LIMIT ARGS...: apt-get with a time limit, apt's own retries and up
+# to three tries. A mirror that stops answering once kept 'apt-get update'
+# silent for ten minutes, until the job's own timeout cancelled it; now a try
+# gives up after LIMIT seconds and the next one starts.
+apt_get() {
+  local limit="$1" try
+  shift
+  for try in 1 2 3; do
+    sudo timeout "$limit" apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+      -o Acquire::https::Timeout=30 "$@" && return 0
+    echo "apt-get $1 failed or took more than $limit s (try $try of 3)" >&2
+    [ "$try" -eq 3 ] || sleep 5
+  done
+  return 1
+}
+
 set -x
-sudo apt-get update -qq
-sudo apt-get install -y -qq podman netavark aardvark-dns uidmap bats make python3 >/dev/null
+apt_get 120 update -qq
+apt_get 300 install -y -qq podman netavark aardvark-dns uidmap bats make python3 >/dev/null
 
 # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which
 # breaks rootless podman.
@@ -39,6 +55,12 @@ for _ in $(seq 30); do
   [ -S "/run/user/$uid/bus" ] && break
   sleep 1
 done
+# Without the bus podman falls back to cgroupfs, the limits test skips, and a
+# skip fails nothing: stop here instead.
+if [ ! -S "/run/user/$uid/bus" ]; then
+  echo "ERROR: the systemd user bus (/run/user/$uid/bus) did not appear in 30 s: no cgroup limits rootless." >&2
+  exit 1
+fi
 export XDG_RUNTIME_DIR="/run/user/$uid"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
 echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"

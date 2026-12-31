@@ -27,7 +27,7 @@ for net in "$JAIL_NET_INTERNAL" "$JAIL_NET_EGRESS"; do
       "Set up the egress proxy first with 'make egress' (or 'make egress-dev'), then run this again."
 done
 
-podman build -t "$JAIL_CACHE_IMAGE" -f Containerfile.cache .
+jail_build -t "$JAIL_CACHE_IMAGE" -f Containerfile.cache .
 
 # On the egress network first, so its resolv.conf points at that network's
 # DNS (the internal one has none), then on the internal one. Read-only root:

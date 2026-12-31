@@ -25,6 +25,7 @@ override MCP     := $(value MCP)
 override VARIANT := $(value VARIANT)
 override SNAPSHOT := $(value SNAPSHOT)
 override AGENT   := $(value AGENT)
+override NO_CACHE := $(value NO_CACHE)
 
 CLAUDE_JAIL   := $(CURDIR)/claude-jail
 DEVCONTAINERS := $(CURDIR)/devcontainers
@@ -80,7 +81,17 @@ DC_TYPES      := $(sort $(notdir $(patsubst %/,%,$(dir $(wildcard $(DEVCONTAINER
 # '$(...)' inside them (even run '$(shell ...)') when it references or exports
 # them, so they are never exported and only read raw, through $(value), and
 # single-quoted for the shell: a path is just a path.
-unexport PROJECT TYPE FORCE SRC NAME MCP VARIANT SNAPSHOT AGENT
+unexport PROJECT TYPE FORCE SRC NAME MCP VARIANT SNAPSHOT AGENT NO_CACHE
+
+# NO_CACHE=1: the targets that build images (build*, rebuild, egress, caches,
+# claude-auth, mcp-up) build without podman's layer cache. The base images
+# are pinned by digest; what apt-get installs on top of them is fetched anew
+# only when that layer is built again (see README, "Updating the base images").
+ifneq ($(filter-out 0 1,$(NO_CACHE))$(word 2,$(NO_CACHE)),)
+$(error NO_CACHE is 1 (build without the layer cache) or 0, not '$(NO_CACHE)')
+endif
+BUILD_FLAGS   := $(if $(filter 1,$(NO_CACHE)),--no-cache)
+NO_CACHE_ENV  := JAIL_NO_CACHE="$(filter 1,$(NO_CACHE))"
 shquote = '$(subst ','\'',$(value $(1)))'
 
 # Tests and linters. Linters and the unit tests run in containers so nothing
@@ -123,7 +134,7 @@ CONTAINERFILES := claude-jail/Containerfile claude-jail/egress-hardening/Contain
 .DEFAULT_GOAL := help
 .PHONY: help all install check-deps podman-setup download-claude \
         force-download-claude update-claude \
-        build build-claude build-go build-php build-react build-vue egress egress-dev egress-log \
+        build rebuild build-claude build-go build-php build-react build-vue egress egress-dev egress-log \
         caches caches-down claude-auth claude-auth-down egress-prune mcp-up mcp-down mcp-list \
         aliases devcontainer ai-sessions profile secrets snapshots restore-snapshot build-agent agent-env personal-skills fix-volumes verify doctor bump-images lint clean-images \
         test test-static test-unit test-integration test-all
@@ -217,6 +228,13 @@ force-download-claude: ## Always re-download the native binary and check it agai
 
 build: build-claude build-go build-php build-react build-vue ## Build every image: the four jail variants and the four dev containers
 
+# The same images built again from scratch, so the packages apt-get installs
+# in them are fetched anew: a fix to git, curl or the dev tools reaches you
+# here, not with bump-images. The proxy, the cache and the API key proxy
+# have their own: make egress NO_CACHE=1 (and caches, claude-auth, mcp-up).
+rebuild: ## Build every image of 'make build' again without the layer cache (fresh apt-get packages)
+	$(MAKE) --no-print-directory build NO_CACHE=1
+
 # The jail image's variants: full (Go and Node, JAIL_IMAGE itself), go, node
 # and php, one Containerfile. A project picks one with 'image' in its profile.
 # The others get the variant in their name, as jail_variant_image in
@@ -234,7 +252,7 @@ build-claude: ## Build the Claude jail images: full, go, node, php, or VARIANT=<
 	     tag=""; case "$${img##*/}" in *:*) tag=":$${img##*:}"; img="$${img%:*}";; esac; img="$$img-$$v$$tag"; \
 	   fi; \
 	   echo ">> $$v: $$img"; \
-	   podman build --build-arg VARIANT=$$v -t "$$img" "$(CLAUDE_JAIL)" || exit 1; \
+	   podman build $(BUILD_FLAGS) --build-arg VARIANT=$$v -t "$$img" "$(CLAUDE_JAIL)" || exit 1; \
 	 done
 
 # Another agent's image, from agents/<AGENT>/ (see agents/README.md):
@@ -247,7 +265,7 @@ build-agent: ## Build another agent's jail image. Usage: make build-agent AGENT=
 	 if [ ! -f "$(JAIL_AGENTS_DIR)/$$agent/agent.conf" ]; then echo "ERROR: there is no agent '$$agent' in $(JAIL_AGENTS_DIR). Available: $(AGENT_NAMES)"; exit 1; fi; \
 	 img="$${JAIL_AGENT_IMAGE:-localhost/$$agent-jail:latest}"; \
 	 echo ">> $$agent: $$img"; \
-	 podman build -t "$$img" "$(JAIL_AGENTS_DIR)/$$agent"
+	 podman build $(BUILD_FLAGS) -t "$$img" "$(JAIL_AGENTS_DIR)/$$agent"
 
 # A private file for another agent's own API key ('NAME=value' lines), which
 # only that agent's jail gets (--env-file). It starts as agents/<AGENT>/
@@ -276,22 +294,22 @@ agent-env: ## A private file for another agent's API key. Usage: make agent-env 
 # The dev container images pin their user to UID 1000 (no --build-arg with
 # your UID): the devcontainer.json files map your host user onto 1000.
 build-go: ## Build the Go dev container image
-	podman build -t localhost/devcontainer-go:latest "$(DEVCONTAINERS)/go"
+	podman build $(BUILD_FLAGS) -t localhost/devcontainer-go:latest "$(DEVCONTAINERS)/go"
 
 build-php: ## Build the PHP dev container image
-	podman build -t localhost/devcontainer-php:latest "$(DEVCONTAINERS)/php"
+	podman build $(BUILD_FLAGS) -t localhost/devcontainer-php:latest "$(DEVCONTAINERS)/php"
 
 build-react: ## Build the React/Node dev container image
-	podman build -t localhost/devcontainer-react:latest "$(DEVCONTAINERS)/react"
+	podman build $(BUILD_FLAGS) -t localhost/devcontainer-react:latest "$(DEVCONTAINERS)/react"
 
 build-vue: ## Build the Vue/Node dev container image
-	podman build -t localhost/devcontainer-vue:latest "$(DEVCONTAINERS)/vue"
+	podman build $(BUILD_FLAGS) -t localhost/devcontainer-vue:latest "$(DEVCONTAINERS)/vue"
 
 egress: ## Start the egress allowlist proxy (strict: Anthropic only)
-	"$(CLAUDE_JAIL)/egress-hardening/setup-egress.sh"
+	$(NO_CACHE_ENV) "$(CLAUDE_JAIL)/egress-hardening/setup-egress.sh"
 
 egress-dev: ## Same as 'egress' but also allowing Go modules, GitHub and npm
-	ALLOW_DEV=1 "$(CLAUDE_JAIL)/egress-hardening/setup-egress.sh"
+	$(NO_CACHE_ENV) ALLOW_DEV=1 "$(CLAUDE_JAIL)/egress-hardening/setup-egress.sh"
 
 # SINCE goes through shquote: whatever you type stays one argument.
 egress-log: ## What the egress proxy allowed and denied, per domain (SINCE=1h, FOLLOW=1 to watch live)
@@ -313,7 +331,7 @@ egress-prune: ## Remove the per-project proxies that no running claude-jailed us
 MCP_ENV = JAIL_PROXY="$(JAIL_PROXY)" JAIL_PROXY_IMAGE="$(JAIL_PROXY_IMAGE)" \
           JAIL_NET_INTERNAL="$(JAIL_NET_INTERNAL)" JAIL_NET_EGRESS="$(JAIL_NET_EGRESS)" \
           JAIL_MCP_PREFIX="$(JAIL_MCP_PREFIX)" JAIL_MCP_DIR="$(JAIL_MCP_DIR)" \
-          JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" DEV_PROJECTS="$(DEV_PROJECTS)"
+          JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" DEV_PROJECTS="$(DEV_PROJECTS)" $(NO_CACHE_ENV)
 
 mcp-up: ## Build and (re)start an MCP server for claude-jailed. Usage: make mcp-up NAME=<name> (see mcp/)
 	@name=$(call shquote,NAME); $(MCP_ENV) "$(CLAUDE_JAIL)/egress-hardening/mcp-servers.sh" up "$$name"
@@ -328,7 +346,7 @@ mcp-list: ## List the MCP servers in mcp/ and whether they run
 # the proxy's two networks: the strict allowlist is then enough to build. The
 # downloads are kept in their own volume, which caches-down leaves in place.
 caches: ## Start the dependency cache for claude-jailed (Go modules, npm); needs 'make egress' first
-	JAIL_VOLUME_PREFIX="$(JAIL_VOLUME_PREFIX)" JAIL_CACHE="$(JAIL_CACHE)" JAIL_CACHE_IMAGE="$(JAIL_CACHE_IMAGE)" \
+	$(NO_CACHE_ENV) JAIL_VOLUME_PREFIX="$(JAIL_VOLUME_PREFIX)" JAIL_CACHE="$(JAIL_CACHE)" JAIL_CACHE_IMAGE="$(JAIL_CACHE_IMAGE)" \
 	JAIL_NET_INTERNAL="$(JAIL_NET_INTERNAL)" JAIL_NET_EGRESS="$(JAIL_NET_EGRESS)" \
 	  "$(CLAUDE_JAIL)/egress-hardening/setup-caches.sh"
 
@@ -344,7 +362,7 @@ caches-down: ## Stop and remove the dependency cache (its downloads stay in thei
 # reaches Anthropic through it and never has the key (see README, "API key
 # outside the jail"). The key stays in $(JAIL_SECRETS_DIR)/claude-auth.env.
 claude-auth: ## Hold your Anthropic API key in a proxy for claude-jailed, out of the jail; needs 'make egress' first
-	JAIL_AUTH="$(JAIL_AUTH)" JAIL_AUTH_IMAGE="$(JAIL_AUTH_IMAGE)" JAIL_NET_EGRESS="$(JAIL_NET_EGRESS)" \
+	$(NO_CACHE_ENV) JAIL_AUTH="$(JAIL_AUTH)" JAIL_AUTH_IMAGE="$(JAIL_AUTH_IMAGE)" JAIL_NET_EGRESS="$(JAIL_NET_EGRESS)" \
 	JAIL_SECRETS_DIR="$(JAIL_SECRETS_DIR)" JAIL_IMAGE="$(JAIL_IMAGE)" JAIL_VOLUME_PREFIX="$(JAIL_VOLUME_PREFIX)" \
 	DEV_PROJECTS="$(DEV_PROJECTS)" \
 	  "$(CLAUDE_JAIL)/egress-hardening/setup-auth.sh"

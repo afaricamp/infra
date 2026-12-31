@@ -323,6 +323,12 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
   has_pair "$args" --network e1
   has_pair "$args" --env-file "$KEY_FILE"
   [ "$(tail -n 1 <<<"$args")" = img3 ]
+  not grep -q -- '--no-cache' "$STUB_LOG"
+
+  : > "$STUB_LOG"
+  run make_repo claude-auth NO_CACHE=1 JAIL_NET_EGRESS=e1 JAIL_AUTH=a1 JAIL_AUTH_IMAGE=img3 JAIL_SECRETS_DIR="$JAIL_SECRETS_DIR" DEV_PROJECTS="$DEV_PROJECTS"
+  [ "$status" -eq 0 ]
+  grep -q '^build --no-cache -t img3 ' "$STUB_LOG"
 }
 
 @test "make claude-auth-down: removes it and keeps the key file; nothing to do without one" {

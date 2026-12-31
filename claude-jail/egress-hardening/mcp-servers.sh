@@ -99,7 +99,7 @@ mcp_up() {
   fi
 
   echo ">> Building $IMAGE from $DIR"
-  podman build -t "$IMAGE" "$DIR"
+  jail_build -t "$IMAGE" "$DIR"
 
   # Made again as a whole, from the definition as it is now.
   podman rm -f "$SERVER" >/dev/null 2>&1 || true

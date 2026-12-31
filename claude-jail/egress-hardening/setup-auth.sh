@@ -59,7 +59,7 @@ grep -qE '^ANTHROPIC_API_KEY=[A-Za-z0-9_-]+$' "$KEY_FILE" ||
   jail_die "the ANTHROPIC_API_KEY line in $KEY_FILE holds characters an API key does not (quotes, spaces?)." \
     "Write it as ANTHROPIC_API_KEY=sk-ant-api03-..., with nothing else on the line."
 
-podman build -t "$JAIL_AUTH_IMAGE" -f Containerfile.auth .
+jail_build -t "$JAIL_AUTH_IMAGE" -f Containerfile.auth .
 
 # On the egress network only: the jails' networks come at their first launch.
 # Read-only root: it only writes to /tmp, where the key goes. Its log lists

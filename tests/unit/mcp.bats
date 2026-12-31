@@ -137,6 +137,9 @@ line_of() { grep -nxF -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
   echo "$output"
   [ "$status" -eq 0 ]
   grep -qx "build -t localhost/claude-mcp-context7:latest $JAIL_MCP_DIR/context7" "$STUB_LOG"
+  # NO_CACHE=1 builds it without the layer cache.
+  STUB_LOG="$BATS_TEST_TMPDIR/nocache.log" make_repo mcp-up NAME=context7 NO_CACHE=1 >/dev/null
+  grep -qx "build --no-cache -t localhost/claude-mcp-context7:latest $JAIL_MCP_DIR/context7" "$BATS_TEST_TMPDIR/nocache.log"
   # The old server and proxy go first; all is made again.
   [ "$(line_of 'rm -f claude-mcp-context7')" -lt "$(line_of 'network create --internal --disable-dns --label dev-infra.mcp=context7 jail-internal-mcp-context7')" ]
   grep -qx 'rm -f claude-proxy-mcp-context7' "$STUB_LOG"
