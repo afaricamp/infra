@@ -1961,9 +1961,13 @@ jail_services_start() {
 # claude-jailed and the MCP servers' proxies are on $JAIL_NET_EGRESS).
 #
 # What this costs: only HTTP and HTTPS through a proxy get out. Go, git over
-# https, npm, pnpm, yarn, pip, curl and Claude itself read HTTPS_PROXY;
-# 'git' over ssh, a database on the internet or a tool that ignores the proxy
-# do not work (they never had credentials in the jail anyway).
+# https, npm, pnpm, yarn, pip, curl and Claude itself read HTTPS_PROXY.
+# Node's own fetch and http, and so corepack fetching a project's pnpm or
+# yarn, read it only with NODE_USE_ENV_PROXY=1 (the jail's Node 24 knows it),
+# which the jail gets too: without it they try to connect straight out and
+# fail on DNS. 'git' over ssh, a database on the internet or a tool that
+# ignores the proxy do not work (they never had credentials in the jail
+# anyway).
 
 # jail_open_proxy: start the open proxy if it is stopped, give this launch
 # its network with the proxy on it, and set JAIL_OPEN_FLAGS for the jail
@@ -2001,6 +2005,7 @@ jail_open_proxy() {
     -e HTTPS_PROXY="$url" -e HTTP_PROXY="$url"
     -e https_proxy="$url" -e http_proxy="$url"
     -e NO_PROXY="$no_proxy" -e no_proxy="$no_proxy"
+    -e NODE_USE_ENV_PROXY=1
   )
 }
 

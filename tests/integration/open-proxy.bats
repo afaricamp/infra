@@ -62,6 +62,22 @@ via_proxy() {
   fi
 }
 
+@test "open proxy: Node's own fetch and corepack go through it by themselves" {
+  # Node reads HTTPS_PROXY only with NODE_USE_ENV_PROXY=1, which the launcher
+  # sets. corepack, in an empty COREPACK_HOME, has to fetch pnpm from the
+  # registry: what happens when a project asks for a pnpm the cache lacks.
+  jail node -e 'fetch("https://api.anthropic.com/").then(r => console.log(r.status)).catch(e => { console.error(String(e.cause || e)); process.exit(1) })'
+  if [ "$status" -ne 0 ] || ! [[ $output =~ ^[1-5][0-9][0-9]$ ]]; then
+    echo "node fetch: status $status, output: $output" >&2
+    false
+  fi
+  jail bash -c 'export COREPACK_HOME="$(mktemp -d)" && corepack pnpm@10.34.7 --version'
+  if [ "$status" -ne 0 ] || [ "$(tail -n 1 <<<"$output")" != 10.34.7 ]; then
+    echo "corepack: status $status, output: $output" >&2
+    false
+  fi
+}
+
 @test "open proxy: the LAN, this host and every private address are refused" {
   local gw
   # This host as podman sees it, and the gateway of a podman network.
@@ -99,11 +115,15 @@ via_proxy() {
 }
 
 @test "open proxy: a network of its own for each launch, gone at exit" {
+  local before
+  # Only this launch's: a real claude-jail may be running next to the tests,
+  # with a session network of its own.
+  before="$(podman network ls -q --filter label=dev-infra.session-pid | sort)"
   jail bash -c 'cat /etc/hosts'
   [ "$status" -eq 0 ]
   contains "$output" "$JAIL_OPEN_PROXY"
   # Nothing of the session is left, and the proxy is back on its own network.
-  [ -z "$(podman network ls -q --filter label=dev-infra.session-pid)" ]
+  [ "$(podman network ls -q --filter label=dev-infra.session-pid | sort)" = "$before" ]
   [ "$(podman container inspect -f '{{len .NetworkSettings.Networks}}' "$JAIL_OPEN_PROXY")" -eq 1 ]
 }
 

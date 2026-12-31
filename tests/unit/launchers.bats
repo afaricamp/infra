@@ -46,6 +46,7 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   has_line "$args" HTTPS_PROXY=http://claude-open-proxy:3128
   has_line "$args" http_proxy=http://claude-open-proxy:3128
   has_line "$args" NO_PROXY=localhost,127.0.0.1
+  has_line "$args" NODE_USE_ENV_PROXY=1
   has_pair "$args" --label dev-infra.open-proxy=claude-open-proxy
   # At exit: the proxy leaves the network, and the network goes.
   grep -qx "network disconnect -f $net claude-open-proxy" "$STUB_LOG"
