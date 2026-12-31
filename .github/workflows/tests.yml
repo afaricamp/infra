@@ -88,7 +88,7 @@ jobs:
           persist-credentials: false
       - run: tests/ci/setup-rootless-podman.sh
       # images, snapshots, agents, caches, auth and mcp are part of it too: the job keeps its name, which a ruleset may require.
-      - run: make test-integration TESTS="tests/integration/jail.bats tests/integration/volumes.bats tests/integration/images.bats tests/integration/snapshots.bats tests/integration/agents.bats tests/integration/egress.bats tests/integration/caches.bats tests/integration/auth.bats tests/integration/mcp.bats"
+      - run: make test-integration TESTS="tests/integration/jail.bats tests/integration/volumes.bats tests/integration/images.bats tests/integration/snapshots.bats tests/integration/agents.bats tests/integration/egress.bats tests/integration/open-proxy.bats tests/integration/caches.bats tests/integration/auth.bats tests/integration/mcp.bats"
 
   integration-devcontainers:
     name: integration (devcontainer ${{ matrix.type }})

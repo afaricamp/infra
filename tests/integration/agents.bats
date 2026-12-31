@@ -12,11 +12,13 @@ setup_file() {
   export JAIL_AGENTS_DIR="$REPO/tests/integration/fixtures/agents"
   export JAIL_AGENT_IMAGE="localhost/claudetest-agent-probe:test"
   podman build -q -t "$JAIL_AGENT_IMAGE" "$JAIL_AGENTS_DIR/probe" >/dev/null
+  start_open_proxy
   [ "${JAIL_TEST_OFFLINE:-0}" = 1 ] || "$REPO/claude-jail/egress-hardening/setup-egress.sh" >/dev/null
 }
 
 teardown_file() {
   local p
+  remove_open_proxy
   for p in $(podman ps -aq --filter "label=dev-infra.proxy-group=$JAIL_PROXY" 2>/dev/null); do
     podman rm -f "$p" >/dev/null 2>&1 || true
   done

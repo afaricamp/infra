@@ -42,7 +42,7 @@ export DEV_CLAUDE_JAIL="$DEV_INFRA/claude-jail"
 export DEV_DEVCONTAINERS="$DEV_INFRA/devcontainers"
 
 # --- Claude Code (remember: launch it from inside the project directory) ---
-alias claude-jail="$DEV_CLAUDE_JAIL/launch_claude.sh"                            # normal network
+alias claude-jail="$DEV_CLAUDE_JAIL/launch_claude.sh"                            # public internet via the open proxy, no LAN
 alias claude-proxy="$DEV_CLAUDE_JAIL/egress-hardening/setup-egress.sh"           # strict allowlist proxy
 alias claude-proxy-dev="ALLOW_DEV=1 $DEV_CLAUDE_JAIL/egress-hardening/setup-egress.sh"  # + Go/GitHub/npm
 alias claude-jailed="$DEV_CLAUDE_JAIL/egress-hardening/launch_claude_jailed.sh"  # proxy-only egress

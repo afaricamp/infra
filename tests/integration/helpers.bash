@@ -17,6 +17,10 @@ export JAIL_CACHE_IMAGE="localhost/claudetest-dep-cache:latest"
 export JAIL_AUTH="claudetest-auth"
 export JAIL_AUTH_IMAGE="localhost/claudetest-auth-proxy:latest"
 export JAIL_MCP_PREFIX="claudetest-mcp"
+export JAIL_OPEN_PROXY="claudetest-open-proxy"
+export JAIL_OPEN_PROXY_IMAGE="localhost/claudetest-open-proxy:latest"
+export JAIL_NET_OPEN_EGRESS="claudetest-open-egress"
+export JAIL_NET_SESSION_PREFIX="claudetest-session"
 TEST_VOLUMES=(claudetest-home claudetest-gopath claudetest-gocache)
 # Your own personal-skills/ folder is never mounted into a test jail; the
 # test that needs one points this at its own.
@@ -67,6 +71,18 @@ build_jail_image() {
   mkdir -p "$ctx"
   cp "$REPO/tests/integration/fixtures/claude-stub" "$ctx/claude-bin"
   podman build -q --build-arg VARIANT="$variant" -t "$image" -f "$REPO/claude-jail/Containerfile" "$ctx" >/dev/null
+}
+
+# start_open_proxy: the open proxy claude-jail goes out through, built and
+# started under the test names (its image builds from Ubuntu's archive the
+# first time, so that needs the internet; later runs use podman's cache).
+start_open_proxy() {
+  "$REPO/claude-jail/egress-hardening/setup-open-proxy.sh" >/dev/null
+}
+
+remove_open_proxy() {
+  podman rm -f "$JAIL_OPEN_PROXY" >/dev/null 2>&1 || true
+  podman network rm "$JAIL_NET_OPEN_EGRESS" >/dev/null 2>&1 || true
 }
 
 remove_test_volumes() {

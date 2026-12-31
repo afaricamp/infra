@@ -13,6 +13,7 @@ setup_file() {
   require_podman
   # For the tests that run a dev container and the jail on one project.
   build_jail_image
+  start_open_proxy
 }
 
 setup() {
@@ -21,6 +22,7 @@ setup() {
 }
 
 teardown_file() {
+  remove_open_proxy
   remove_test_volumes
 }
 

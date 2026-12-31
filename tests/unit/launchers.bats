@@ -33,12 +33,67 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   [ "$(run_args | tail -n 4 | paste -sd'|' -)" = "localhost/claude-jail:latest|--resume|-p|two words" ]
 }
 
-@test "claude-jail: uses podman's default network unless JAIL_NETWORK is set" {
+@test "claude-jail: an internal network of its own, with the open proxy as its only way out" {
   launch
-  not has_line "$(run_args)" --network
+  [ "$status" -eq 0 ]
+  local args net; args="$(run_args)"
+  net="$(grep -A1 -x -- --network <<<"$args" | tail -n 1)"
+  [[ $net =~ ^jail-session-claude-svc-[0-9]+-net$ ]]
+  [ "$(grep -cx -- --network <<<"$args")" -eq 1 ]
+  grep -qx "network create --disable-dns --label dev-infra.session=claude-svc-[0-9]* --label dev-infra.session-pid=[0-9]* --internal $net" "$STUB_LOG"
+  grep -qx "network connect $net claude-open-proxy" "$STUB_LOG"
+  has_pair "$args" --add-host claude-open-proxy:10.89.4.2
+  has_line "$args" HTTPS_PROXY=http://claude-open-proxy:3128
+  has_line "$args" http_proxy=http://claude-open-proxy:3128
+  has_line "$args" NO_PROXY=localhost,127.0.0.1
+  has_pair "$args" --label dev-infra.open-proxy=claude-open-proxy
+  # At exit: the proxy leaves the network, and the network goes.
+  grep -qx "network disconnect -f $net claude-open-proxy" "$STUB_LOG"
+  grep -qx "network rm $net" "$STUB_LOG"
+  [ "$(grep -n "^network disconnect -f $net " "$STUB_LOG" | cut -d: -f1)" -lt "$(grep -n "^network rm $net\$" "$STUB_LOG" | cut -d: -f1)" ]
+}
 
-  JAIL_NETWORK=pasta launch
-  has_pair "$(run_args)" --network pasta
+@test "claude-jail: pasta, slirp4netns or any JAIL_NETWORK is refused: no route to the LAN" {
+  for n in pasta slirp4netns; do
+    rm -f "$STUB_LOG.run"
+    JAIL_NETWORK=$n launch
+    [ "$status" -eq 1 ]
+    contains "$output" "claude-jail no longer picks a network ($n)"
+    not podman_ran
+  done
+}
+
+@test "claude-jail: a stopped open proxy is started; a missing one stops the launch" {
+  export STUB_OPEN_PROXY=stopped
+  launch
+  [ "$status" -eq 0 ]
+  grep -qx "start claude-open-proxy" "$STUB_LOG"
+
+  rm -f "$STUB_LOG" "$STUB_LOG.run" "$STUB_LOG.events"
+  export STUB_OPEN_PROXY=none
+  launch
+  [ "$status" -eq 1 ]
+  contains "$output" "there is no open proxy (claude-open-proxy)"
+  contains "$output" "make open-proxy"
+  not podman_ran
+  not grep -q '^network create' "$STUB_LOG"
+}
+
+@test "claude-jail: a proxy that gets no address on the network stops the launch, and cleans up" {
+  export STUB_OPEN_PROXY_IP=""
+  launch
+  [ "$status" -eq 1 ]
+  contains "$output" "has no address on jail-session-"
+  not podman_ran
+  grep -q '^network rm jail-session-.*-net$' "$STUB_LOG"
+}
+
+@test "claude-jail: networks of a launcher that is gone lose the proxy and go" {
+  export STUB_SESSION_NETS_LEFT="jail-session-claude-old-999999-net 999999"
+  launch
+  [ "$status" -eq 0 ]
+  grep -qx 'network disconnect -f jail-session-claude-old-999999-net claude-open-proxy' "$STUB_LOG"
+  grep -qx 'network rm jail-session-claude-old-999999-net' "$STUB_LOG"
 }
 
 @test "claude-jail: JAIL_IMAGE picks the image" {
@@ -587,4 +642,44 @@ setup_egress_copy() {
   [ "$status" -eq 1 ]
   contains "$output" "jailed Claude still running"
   not grep -q '^network create --internal' "$STUB_LOG"
+}
+
+# --- make open-proxy (setup-open-proxy.sh) ------------------------------------------
+
+open_proxy_setup() { run "$REPO/claude-jail/egress-hardening/setup-open-proxy.sh"; }
+
+@test "open proxy: built and started hardened, on an outbound network of its own" {
+  printf '2026/12/31 16:11:53| Accepting HTTP Socket connections at conn3 local=[::]:3128\n' > "$BATS_TEST_TMPDIR/squid.log"
+  export STUB_PROXY_LOG="$BATS_TEST_TMPDIR/squid.log"
+  open_proxy_setup
+  [ "$status" -eq 0 ]
+  contains "$output" "Open proxy 'claude-open-proxy' is up"
+  grep -qx 'network create --label dev-infra.open-proxy-net=1 jail-open-egress' "$STUB_LOG"
+  grep -q '^build .*-f Containerfile.open ' "$STUB_LOG"
+  local args; args="$(run_args)"
+  has_pair "$args" --name claude-open-proxy
+  has_pair "$args" --network jail-open-egress
+  [ "$(grep -cx -- --network <<<"$args")" -eq 1 ]
+  has_pair "$args" --cap-drop ALL
+  has_pair "$args" --security-opt no-new-privileges
+  has_line "$args" --read-only
+  has_pair "$args" --memory 256m
+  not grep -qE -- '^(-p|--publish)$' <<<"$args"
+}
+
+@test "open proxy: refused while a claude-jail goes out through it" {
+  export STUB_OPEN_PROXY_USERS=1
+  open_proxy_setup
+  [ "$status" -eq 1 ]
+  contains "$output" "a claude-jail is running and goes out through claude-open-proxy"
+  not grep -q '^build \|^run ' "$STUB_LOG"
+}
+
+@test "open proxy: one that never says it listens is an error, with its log" {
+  : > "$BATS_TEST_TMPDIR/squid.log"
+  export STUB_PROXY_LOG="$BATS_TEST_TMPDIR/squid.log"
+  sleep() { :; }; export -f sleep
+  open_proxy_setup
+  [ "$status" -eq 1 ]
+  contains "$output" "did not say it was listening"
 }

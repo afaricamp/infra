@@ -1,6 +1,8 @@
 #!/bin/bash
 # =============================================================================
-# Launcher for Claude Code in a hardened Podman container (NORMAL NETWORK).
+# Launcher for Claude Code in a hardened Podman container, with the PUBLIC
+# INTERNET through the open proxy and no route to your LAN or this host
+# ('make open-proxy' once; see "The open proxy" in common.sh).
 #
 # For egress restricted to Anthropic only, use these instead:
 #   claude-jail/egress-hardening/setup-egress.sh   (once)
@@ -22,12 +24,13 @@ jail_settings
 jail_check_volumes
 jail_project_flags
 
-# Network: by default, whatever your podman uses for rootless containers
-# (pasta on podman >= 5, slirp4netns before). Force one with JAIL_NETWORK, or
-# network in the project's profile (jail_settings checks it).
-# Either way this mode has a normal route out: the internet and your LAN.
-NETWORK_FLAGS=()
-[ -n "${JAIL_NETWORK:-}" ] && NETWORK_FLAGS=(--network "$JAIL_NETWORK")
+# Network: an internal one for this launch, with the open proxy as the only
+# way out (jail_open_proxy, below). pasta and slirp4netns gave the jail a
+# route to your LAN and to this host, so they are no longer an option.
+if [ -n "${JAIL_NETWORK:-}" ]; then
+  jail_die "$JAIL_FROM_NETWORK: claude-jail no longer picks a network ($JAIL_NETWORK)." \
+    "It goes out through the open proxy only, with no route to your LAN: remove 'network' from the profile (or unset JAIL_NETWORK)."
+fi
 
 # The API key proxy ('make claude-auth') is for claude-jailed: here Claude
 # gets no key, and a login made here would stop claude-jailed.
@@ -43,9 +46,16 @@ fi
 # Report the host-run files Claude changed, when the container exits.
 jail_watch_start
 
+# The session's services, then this launch's network with the open proxy;
+# both removed again when the jail exits.
+jail_services_start
+jail_open_proxy
+
 # Arguments are handed to claude: 'claude-jail --resume', 'claude-jail -p ...'
 podman run --rm \
   "${JAIL_FLAGS[@]}" \
-  ${NETWORK_FLAGS[@]+"${NETWORK_FLAGS[@]}"} \
+  --label dev-infra.open-proxy="$JAIL_OPEN_PROXY" \
+  "${JAIL_OPEN_FLAGS[@]}" \
+  ${JAIL_SERVICE_FLAGS[@]+"${JAIL_SERVICE_FLAGS[@]}"} \
   "${JAIL_PROJECT_FLAGS[@]}" \
   "$JAIL_IMAGE" "$@"

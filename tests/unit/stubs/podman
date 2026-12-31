@@ -84,6 +84,24 @@
 #   STUB_AUTH_DIES        set: the one 'run -d' starts stops at once
 #   STUB_AUTH_IP          its address on the networks it was connected to
 #                         (10.89.0.6; empty: connecting it does not work)
+#   The open proxy of claude-jail ($JAIL_OPEN_PROXY, default claude-open-proxy):
+#   STUB_OPEN_PROXY       running (the default), stopped (running after
+#                         'start'), or none (it does not exist)
+#   STUB_OPEN_PROXY_IP    its address on a network it was connected to
+#                         (default 10.89.4.2; empty: it gets none)
+#   STUB_OPEN_PROXY_USERS set: 'ps --filter label=dev-infra.open-proxy=...'
+#                         lists a running claude-jail
+#   The PostgreSQL of a session (a container named *-postgres, started with
+#   'run -d'): running until 'rm -f'.
+#   STUB_PG_IP            its address on its network (default 10.89.3.2)
+#   STUB_PG_READY         exit status of 'exec ... pg_isready' (default 0)
+#   STUB_PG_DIES          set: it stops at once ('container inspect' says false)
+#   STUB_PG_DBS           databases it already has (postgres_init made them)
+#   STUB_PG_CREATE_FAIL   set: 'CREATE DATABASE' fails
+#   'exec' calls go to STUB_LOG.exec, one per line.
+#   STUB_SESSIONS_LEFT    "name pid" lines that 'ps -a --filter
+#                         label=dev-infra.session-pid' lists
+#   STUB_SESSION_NETS_LEFT the same, for 'network ls'
 #   The login check ('run ... --entrypoint test ...') logs its arguments to
 #   STUB_LOG.logincheck, not STUB_LOG.run, and exits with
 #   STUB_LOGIN_CHECK (default 0: no login; 1: a login; 125: podman failed).
@@ -124,6 +142,10 @@ mcp_running() {
 }
 # asked_net: the network in a '{{... .NetworkSettings.Networks "NET" ...}}' template.
 asked_net() { sed -n 's/.*Networks "\([^"]*\)".*/\1/p' <<<"$*"; }
+open_proxy() { [ "$1" = "${JAIL_OPEN_PROXY:-claude-open-proxy}" ]; }
+open_running() {
+  [ "${STUB_OPEN_PROXY:-running}" = running ] || [ "$(last_event "$1")" = started ]
+}
 cache_on() {
   [ "$1" = "${JAIL_NET_INTERNAL:-jail-internal}" ] || listed "$1 ${JAIL_CACHE:-claude-cache}" connected
 }
@@ -186,6 +208,22 @@ case "$1 ${2:-}" in
       esac
       exit 0
     fi
+    if open_proxy "$last"; then
+      [ "${STUB_OPEN_PROXY:-running}" != none ] || exit 125
+      case "$*" in
+        *IPAddress*) if listed "$(asked_net "$*") $last" connected; then echo "${STUB_OPEN_PROXY_IP-10.89.4.2}"; else echo; fi ;;
+        *) if open_running "$last"; then echo true; else echo false; fi ;;
+      esac
+      exit 0
+    fi
+    if [[ $last == *-postgres ]]; then
+      [ "$(last_event "$last")" = started ] || exit 125
+      case "$*" in
+        *IPAddress*) echo "${STUB_PG_IP-10.89.3.2}" ;;
+        *) if [ -n "${STUB_PG_DIES:-}" ]; then echo false; else echo true; fi ;;
+      esac
+      exit 0
+    fi
     if [ "$last" = "${JAIL_CACHE:-claude-cache}" ]; then
       [ -n "${STUB_CACHE_RUNNING:-}" ] || exit 125
       case "$*" in
@@ -229,6 +267,8 @@ case "$1 ${2:-}" in
     if project_proxy "$last"; then pp_exists "$last"; exit; fi
     if mcp_server "$last"; then mcp_exists "$last"; exit; fi
     if [ "$last" = "${JAIL_CACHE:-claude-cache}" ]; then [ -n "${STUB_CACHE_RUNNING:-}" ]; exit; fi
+    if [[ $last == *-postgres ]]; then [ "$(last_event "$last")" = started ]; exit; fi
+    if open_proxy "$last"; then [ "${STUB_OPEN_PROXY:-running}" != none ]; exit; fi
     if auth_name "$last"; then auth_exists "$last"; exit; fi
     [ -n "${STUB_PROXY_RUNNING:-}" ] ;;
   logs\ *)
@@ -243,6 +283,8 @@ case "$1 ${2:-}" in
     listed "$last" netcreated ;;
   "network ls")
     case "$*" in
+      *"label=dev-infra.session-pid"*)
+        [ -z "${STUB_SESSION_NETS_LEFT:-}" ] || printf '%s\n' "$STUB_SESSION_NETS_LEFT" ;;
       *"label=dev-infra.proxy-group="*)
         for net in ${STUB_PROJECT_NETS:-}; do listed "$net" removed || echo "$net"; done ;;
     esac ;;
@@ -286,6 +328,10 @@ case "$1 ${2:-}" in
     for name in "$@"; do record events "$name started"; done ;;
   ps\ *)
     case "$*" in
+      *"label=dev-infra.session-pid"*)
+        [ -z "${STUB_SESSIONS_LEFT:-}" ] || printf '%s\n' "$STUB_SESSIONS_LEFT" ;;
+      *"label=dev-infra.open-proxy="*)
+        [ -z "${STUB_OPEN_PROXY_USERS:-}" ] || echo 1a2b3c4d5e6f ;;
       *"label=dev-infra.proxy-group="*)
         for name in ${STUB_PROJECT_PROXIES:-}; do echo "$name"; done ;;
       *"label=dev-infra.project"*)
@@ -297,6 +343,15 @@ case "$1 ${2:-}" in
         name="${all##*label=dev-infra.proxy=}"
         name="${name%% *}"
         case " ${STUB_PROXIES_IN_USE:-} " in *" $name "*) echo 1a2b3c4d5e6f ;; esac ;;
+    esac ;;
+  exec\ *)
+    [ "$log" = /dev/null ] || printf '%s\n' "$*" >> "$log.exec"
+    case "$*" in
+      *pg_isready*) exit "${STUB_PG_READY:-0}" ;;
+      *"FROM pg_database"*)
+        q="'" all="$*"; db="${all##*datname = "$q"}"; db="${db%%"$q"*}"
+        case " ${STUB_PG_DBS:-} " in *" $db "*) echo 1 ;; esac ;;
+      *"CREATE DATABASE"*) [ -z "${STUB_PG_CREATE_FAIL:-}" ] || exit 1 ;;
     esac ;;
   run\ *)
     shift
