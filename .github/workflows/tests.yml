@@ -82,6 +82,9 @@ jobs:
     needs: [static, unit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # A test that hangs fails on its own, with its name, instead of the job.
+      BATS_TEST_TIMEOUT: "600"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +98,8 @@ jobs:
     needs: [static, unit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      BATS_TEST_TIMEOUT: "600"
     strategy:
       fail-fast: false
       matrix:
