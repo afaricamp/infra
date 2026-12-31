@@ -33,8 +33,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: claude-real-${{ github.ref }}
-  cancel-in-progress: true
+  # A pull request: a newer push cancels the run of the older one. main: a
+  # group per commit, so a later push neither cancels nor replaces a waiting
+  # run, and every merge gets its result.
+  group: claude-real-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   smoke:

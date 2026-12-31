@@ -24,8 +24,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # A pull request: a newer push cancels the run of the older one. main: a
+  # group per commit, so a later push neither cancels nor replaces a waiting
+  # run, and every merge gets its result.
+  group: tests-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   static:
@@ -59,12 +62,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install bats-core
+      # bats itself, pinned to the commit of a release (v1.14.0) like the
+      # actions, and run from its checkout: nothing installed with Homebrew.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bats-core/bats-core
+          ref: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5 # v1.14.0
+          path: .bats-core
+          persist-credentials: false
       # PATH without Homebrew, so the scripts and the Makefile run with what a
       # Mac ships: /bin/bash 3.2, /usr/bin/make 3.81, BSD utilities, /bin/zsh.
       # (GitHub's macOS runners cannot run a podman machine: no nested
       # virtualisation, so the macOS integration tests run on a real Mac.)
-      - run: env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$(command -v bats)" tests/unit
+      - run: env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$PWD/.bats-core/bin/bats" tests/unit
       - run: env PATH=/usr/bin:/bin:/usr/sbin:/sbin tests/static/policy.sh
 
   integration-jail:

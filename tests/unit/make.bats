@@ -434,6 +434,41 @@ fake_bin() {
   [ "$(grep '^build ' "$STUB_LOG" | cut -d' ' -f5)" = localhost/claude-jail-go:test ]
 }
 
+@test "NO_CACHE=1: every image build runs without the layer cache; rebuild is build with it; anything but 0 or 1 is refused" {
+  fake_bin linux-x64
+  export STUB_ARCH=amd64
+  run make_repo build CLAUDE_JAIL="$CJ"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^build ' "$STUB_LOG")" -eq 8 ]
+  not grep -q -- '--no-cache' "$STUB_LOG"
+
+  : > "$STUB_LOG"
+  run make_repo rebuild CLAUDE_JAIL="$CJ"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^build --no-cache ' "$STUB_LOG")" -eq 8 ]
+  grep -q '^build --no-cache --build-arg VARIANT=php ' "$STUB_LOG"
+  grep -q '^build --no-cache -t localhost/devcontainer-vue:latest ' "$STUB_LOG"
+
+  : > "$STUB_LOG"
+  run make_repo build-claude CLAUDE_JAIL="$CJ" VARIANT=go NO_CACHE=0
+  [ "$status" -eq 0 ]
+  grep -q '^build --build-arg VARIANT=go ' "$STUB_LOG"
+
+  # The scripts get it as JAIL_NO_CACHE (setup-egress.sh writes next to
+  # itself, so only what make would run).
+  [ "$(make_repo -n egress NO_CACHE=1 | grep -c 'JAIL_NO_CACHE="1"')" -eq 1 ]
+  [ "$(make_repo -n egress-dev | grep -c 'JAIL_NO_CACHE=""')" -eq 1 ]
+
+  for bad in yes 2 '1 1' '$(shell touch '"$BATS_TEST_TMPDIR"'/made)'; do
+    : > "$STUB_LOG"
+    run make_repo build-claude CLAUDE_JAIL="$CJ" NO_CACHE="$bad"
+    [ "$status" -ne 0 ]
+    contains "$output" "NO_CACHE is 1 (build without the layer cache) or 0"
+    not grep -q '^build ' "$STUB_LOG"
+  done
+  [ ! -e "$BATS_TEST_TMPDIR/made" ]
+}
+
 @test "build-claude: VARIANT builds only that one; an unknown one, or code, builds nothing" {
   fake_bin linux-x64
   export STUB_ARCH=amd64

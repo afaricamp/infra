@@ -460,6 +460,25 @@ reported() {
   [ "$(tail -n 1 <<<"$args")" = img2 ]
 }
 
+@test "make caches NO_CACHE=1, and setup-egress.sh with JAIL_NO_CACHE=1: built without the layer cache; another value is refused" {
+  export STUB_NETWORKS="jail-internal jail-egress"
+  run make_repo caches NO_CACHE=1
+  [ "$status" -eq 0 ]
+  grep -q '^build --no-cache -t claude-dep-cache -f Containerfile.cache ' "$STUB_LOG"
+
+  setup_egress_copy
+  : > "$STUB_LOG"
+  JAIL_NO_CACHE=1 run "$EGRESS/setup-egress.sh"
+  [ "$status" -eq 0 ]
+  grep -q '^build --no-cache -t claude-egress-proxy -f Containerfile.proxy ' "$STUB_LOG"
+
+  : > "$STUB_LOG"
+  JAIL_NO_CACHE=yes run "$REPO/claude-jail/egress-hardening/setup-caches.sh"
+  [ "$status" -eq 1 ]
+  contains "$output" "JAIL_NO_CACHE is 1 or 0, not 'yes'."
+  not grep -q '^build ' "$STUB_LOG"
+}
+
 @test "make caches-down: removes the cache and keeps its downloads; nothing to do without one" {
   export STUB_CACHE_RUNNING=true
   run make_repo caches-down

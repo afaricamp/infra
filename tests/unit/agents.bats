@@ -198,6 +198,9 @@ define() {
   echo "$output"
   [ "$status" -eq 0 ]
   grep -qx "build -t localhost/tool-jail:latest $JAIL_AGENTS_DIR/tool" "$STUB_LOG"
+  run make_repo build-agent AGENT=tool NO_CACHE=1
+  [ "$status" -eq 0 ]
+  grep -qx "build --no-cache -t localhost/tool-jail:latest $JAIL_AGENTS_DIR/tool" "$STUB_LOG"
 
   : > "$STUB_LOG"
   for bad in '' Bad nope '../tool' '$(shell touch '"$BATS_TEST_TMPDIR"'/made)'; do

@@ -11,8 +11,8 @@
 # Run by .github/workflows/claude-real.yml. Works on any machine with podman;
 # on macOS set SMOKE_TMPDIR to a directory the podman machine shares (it holds
 # the throwaway project the launcher mounts).
-# It builds and removes its own image and volumes (claude-jail:smoke,
-# claudesmoke-*), and keeps the launcher's snapshot and profiles in its own
+# It builds and removes its own image and volumes (claude-jail:smoke, the
+# full variant only, and claudesmoke-*), and keeps the launcher's snapshot and profiles in its own
 # temporary directory, so your real ones are never touched.
 # =============================================================================
 set -euo pipefail
@@ -35,7 +35,7 @@ step() { printf '\n== %s\n' "$1"; }
 
 step "1. Claude binary and jail image"
 [ -x claude-jail/claude-bin ] || make download-claude
-make build-claude JAIL_IMAGE="$IMAGE"
+make build-claude JAIL_IMAGE="$IMAGE" VARIANT=full
 
 step "2. claude --version"
 podman run --rm "$IMAGE" --version

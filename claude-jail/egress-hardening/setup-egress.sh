@@ -60,7 +60,7 @@ podman network exists "$JAIL_NET_EGRESS" || \
   podman network create "$JAIL_NET_EGRESS"
 
 # 3) Build the proxy locally
-podman build -t "$JAIL_PROXY_IMAGE" -f Containerfile.proxy .
+jail_build -t "$JAIL_PROXY_IMAGE" -f Containerfile.proxy .
 
 # 4) Start the proxy on the egress network first, so its resolv.conf points
 #    at that network's DNS (the internal one has none). JAIL_PROXY_RUN_FLAGS

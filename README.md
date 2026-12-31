@@ -133,6 +133,7 @@ The repo can live anywhere: `make aliases` writes its path into the installed `~
 | `make fix-volumes` | Repair ownership and SELinux labels of the Claude volumes (see [Troubleshooting](#troubleshooting)) |
 | `make verify` | Check the binary (version, checksum, architecture), images, socket, aliases, egress (proxy, cache, MCP servers) and DNS leaks |
 | `make doctor` | Check the whole setup (podman version, rootless, the podman machine's memory and shared folders, subuids, cgroups, network backend, the binary, images, volumes, aliases, the proxy and the dependency cache) and print the command that fixes each problem. Changes nothing; exits 1 if something will not work |
+| `make rebuild` | `make build` again without podman's layer cache, so the packages `apt-get` installs are fetched anew (`NO_CACHE=1` does the same for any target that builds: `egress`, `caches`, `claude-auth`, `mcp-up`, `build-agent`) |
 | `make bump-images` | Pin every base image to the digest its tag points to now, and say what changed (see [Updating the base images](#updating-the-base-images)) |
 | `make lint` | shellcheck, hadolint, actionlint and zizmor, run in containers |
 | `make test` | Static checks + unit tests (fast, starts no real jail) |
@@ -504,6 +505,15 @@ make build             # rebuild on the new base images
 
 Every `FROM` and `COPY --from` in the Containerfiles, and the images the Makefile runs (Ubuntu for the download, shellcheck, hadolint, actionlint, zizmor, skopeo), are written as `name:tag@sha256:...`. Podman pulls the digest, so you get the same base image on every build until you run `make bump-images`, even if the tag moves upstream. The flip side is that security fixes in Debian, Ubuntu, Go, Node or PHP reach your images only when you bump: do it when one is announced, and every few weeks otherwise.
 
+The packages the Containerfiles install with `apt-get` (git, curl, tinyproxy, nginx and the rest) are not pinned, and a bump does not always refresh them: podman keeps the layer that installed them as long as the base image and that line stay the same. A fix to one of them reaches an existing setup with a build that skips the layer cache:
+
+```bash
+make rebuild                         # the jail variants and the dev containers
+make egress NO_CACHE=1               # the proxy (tinyproxy), and the per-project proxies after 'make egress-prune'
+make caches NO_CACHE=1               # the dependency cache (nginx), if you use it
+make claude-auth NO_CACHE=1          # the API key proxy (nginx), if you use it
+```
+
 `make bump-images` asks each registry through skopeo in a container, so nothing is installed on the host. It pins the digest of the multi-arch index, so the same line works on an Apple silicon Mac and on an amd64 Linux PC or CI runner, and it refuses a tag that is not published for both. To move to a new version (Go 1.28, Node 26), change the tag and run it: the old digest is replaced.
 
 ## Security notes (read them)
@@ -573,6 +583,8 @@ The integration tests are safe on your workstation: everything they create is na
 - **`tests.yml`** runs the three levels on every pull request and every push to `main` (a branch with an open PR runs once, not once for the push and once for the PR), plus the unit tests and policies with the tools a Mac ships. It also runs every Monday, so a change outside the repo that breaks a build shows up even when nothing was pushed: the packages the images install (the base images are pinned by digest, what `apt-get` fetches is not) or a runner update.
 - **`claude-real.yml`** builds the jail with the real Claude Code binary, the latest release from the official installer, instead of the stub ([tests/ci/claude-smoke.sh](tests/ci/claude-smoke.sh)). It checks that the binary runs, that the launcher starts it with all its mounts, that the devkit passes `claude plugin validate`, and that every skill in `devkit/skills` loads. It needs no account, API key or secret. It runs weekly, by hand, and when `claude-jail/`, `devkit/`, the Makefile or `tests/ci/` change. Because of that path filter, do not make it a required check. Locally: `tests/ci/claude-smoke.sh` (on macOS, `SMOKE_TMPDIR=<a dir the machine shares>`).
 - **Dependabot** updates the SHA-pinned actions once a week, in one grouped PR.
+
+On `main` every push gets a finished run: a later push neither cancels nor replaces it. In a pull request a new push cancels the run of the one before. GitHub turns off the scheduled runs of a public repository after 60 days without activity, and the Monday runs are what notices new packages and Claude releases. If the repo goes quiet, check the Actions tab now and then: a disabled workflow shows a banner there with a button to turn it back on.
 
 For the checks to protect `main`, add a branch ruleset that requires the `tests.yml` jobs to pass before merging. All of this is free on a public repository; a private one spends Actions minutes (macOS minutes count ten times).
 

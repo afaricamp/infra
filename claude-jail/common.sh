@@ -47,6 +47,18 @@ jail_die() {
   exit 1
 }
 
+# jail_build ARGS...: podman build ARGS. With JAIL_NO_CACHE=1 ('make egress
+# NO_CACHE=1', and the other targets that build) without podman's layer
+# cache: the base images are pinned by digest, but what apt-get installs on
+# top of them is fetched anew only when that layer is built again.
+jail_build() {
+  case "${JAIL_NO_CACHE:-}" in
+    ''|0) podman build "$@" ;;
+    1) podman build --no-cache "$@" ;;
+    *) jail_die "JAIL_NO_CACHE is 1 or 0, not '$(jail_printable "$JAIL_NO_CACHE")'." ;;
+  esac
+}
+
 # jail_trim VAR TEXT: TEXT without leading and trailing whitespace, into VAR.
 jail_trim() {
   local s="$2"
