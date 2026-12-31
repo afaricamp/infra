@@ -161,6 +161,18 @@ flags() {
   contains "$output" "NOTE: .git/hooks leads out of the project"
 }
 
+@test "project: control characters in a name the scan found do not reach the terminal" {
+  bad="$(printf 'x\033[2Ky')"
+  mkdir -p "$BATS_TEST_TMPDIR/out${bad}side" "$PROJ/$bad" "$PROJ/w"
+  ln -s "$BATS_TEST_TMPDIR/out${bad}side" "$PROJ/$bad/.devcontainer"
+  echo "gitdir: $BATS_TEST_TMPDIR/out${bad}side" > "$PROJ/w/.git"
+  flags JAIL_PROJECT_FLAGS
+  [ "$status" -eq 0 ]
+  contains "$output" "NOTE: x?[2Ky/.devcontainer leads out of the project (to $(readlink -f "$BATS_TEST_TMPDIR")/outx?[2Kyside)"
+  contains "$output" "NOTE: w/.git points to a git directory outside the project ($(readlink -f "$BATS_TEST_TMPDIR")/outx?[2Kyside)"
+  not grep -q "$(printf '\033')" <<<"$output"
+}
+
 @test "project: two read-only paths that resolve to the same place are mounted once" {
   mkdir -p "$PROJ/.vscode"
   ln -s .vscode "$PROJ/.idea"

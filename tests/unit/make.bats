@@ -194,6 +194,37 @@ skills_src() {
   [ -f "$JAIL_PERSONAL_SKILLS_DIR/.personal-skills" ]
 }
 
+@test "personal-skills: nothing comes from DEV_PROJECTS, neither SRC nor what a link in it leads to" {
+  export DEV_PROJECTS="$BATS_TEST_TMPDIR/projects" JAIL_PERSONAL_SKILLS_DIR="$BATS_TEST_TMPDIR/personal-skills"
+  mkdir -p "$DEV_PROJECTS/notes" "$HOME/.claude"
+  echo secret > "$HOME/key"
+  # Skills kept in a project, linked from ~/.claude/skills: a jail working
+  # there could leave a link to any file of yours.
+  skills_src "$DEV_PROJECTS/notes/skills"
+  ln -s "$HOME/key" "$DEV_PROJECTS/notes/skills/alpha/planted"
+  ln -s "$DEV_PROJECTS/notes/skills" "$HOME/.claude/skills"
+  run make_repo personal-skills
+  [ "$status" -ne 0 ]
+  contains "$output" "leads into DEV_PROJECTS"
+  contains "$output" "Keep your skills outside DEV_PROJECTS"
+  [ ! -e "$JAIL_PERSONAL_SKILLS_DIR" ]
+
+  # A skill outside, one folder linked from a project.
+  rm "$HOME/.claude/skills"
+  skills_src "$HOME/.claude/skills"
+  ln -s "$DEV_PROJECTS/notes/skills/alpha" "$HOME/.claude/skills/gamma"
+  run make_repo personal-skills
+  [ "$status" -ne 0 ]
+  contains "$output" "$(cd "$DEV_PROJECTS" && pwd -P)/notes/skills/alpha"
+  [ ! -e "$JAIL_PERSONAL_SKILLS_DIR" ]
+
+  # Links that stay out of the projects are fine.
+  rm "$HOME/.claude/skills/gamma"
+  run make_repo personal-skills
+  [ "$status" -eq 0 ]
+  contains "$output" "2 skills copied"
+}
+
 @test "personal-skills: SRC picks the folder, and a second run drops deleted skills" {
   skills_src "$BATS_TEST_TMPDIR/mine"
   export JAIL_PERSONAL_SKILLS_DIR="$BATS_TEST_TMPDIR/personal-skills"

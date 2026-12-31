@@ -81,7 +81,8 @@ in_zsh() {
 
 @test "newproj-mono: refuses bad input before creating anything" {
   for args in '' 'my-web' '../x go:api' 'my-web go' 'my-web rust:api' 'my-web react/../go:api' \
-              'my-web go:../x' 'my-web go:a/b' 'my-web go:.hidden' 'my-web go:' 'my-web go:api react:api'; do
+              'my-web go:../x' 'my-web go:a/b' 'my-web go:.hidden' 'my-web go:' 'my-web go:api react:api' \
+              'my-web go:vendor' 'my-web react:node_modules'; do
     in_devsh "newproj-mono $args"
     [ "$status" -ne 0 ] || { echo "accepted: newproj-mono $args" >&2; false; }
   done

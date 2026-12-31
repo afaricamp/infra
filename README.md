@@ -22,6 +22,9 @@ Infrastructure for running **Claude Code** and the **JetBrains IDEs** (GoLand, P
 ├── claude-jail/
 │   ├── Containerfile           # the jail image, in four variants: full, go, node, php
 │   ├── claude-bin              # binary, produced by 'make download-claude'; gitignored
+│   ├── claude-bin.info         # its check against the release manifest; gitignored
+│   ├── fetch-claude.sh         # runs in the download container of 'make download-claude'
+│   ├── check-claude-bin.sh     # checks claude-bin before 'make build-claude' puts it in the image
 │   ├── common.sh               # flags/guards shared by both launchers
 │   ├── launch_claude.sh
 │   ├── profile.sh              # 'make profile': a project's settings file
@@ -67,8 +70,13 @@ Infrastructure for running **Claude Code** and the **JetBrains IDEs** (GoLand, P
 │   ├── unit/                   # level 2: bats + fake podman (stubs/)
 │   ├── integration/            # level 3: real rootless podman
 │   ├── lib/jsonc.py            # reads devcontainer.json (JSON with comments)
-│   └── ci/                     # GitHub Actions runner setup
-└── .github/workflows/tests.yml
+│   ├── lib/skills.py           # checks the devkit plugin against devkit/README.md
+│   └── ci/                     # GitHub Actions runner setup, the smoke test with the real binary
+└── .github/
+    ├── dependabot.yml          # keeps the pinned actions up to date
+    └── workflows/
+        ├── tests.yml           # the three test levels
+        └── claude-real.yml     # smoke test with the real Claude binary
 ```
 
 The Claude binary (a few hundred MB) is not versioned: it is in `.gitignore`.
@@ -78,7 +86,7 @@ The Claude binary (a few hundred MB) is not versioned: it is in `.gitignore`.
 ```bash
 cd <repo>
 make podman-setup      # once; Linux: asks for sudo (linger). macOS: creates/starts the podman machine
-make all               # download Claude + build the 5 images + install aliases
+make all               # download Claude + build the 8 images (4 jail variants, 4 dev containers) + install aliases
 source ~/.bashrc       # load the aliases (~/.zshrc with zsh, the macOS default)
 make verify            # sanity check
 make doctor            # if anything looks wrong: every problem with the command that fixes it
@@ -428,7 +436,7 @@ agent-jailed aider              # like claude-jailed
 For a project with more than one stack, such as a Go API and a React front end, use one git repository with a dev container per part:
 
 ```bash
-newproj-mono my-web go:api react:web    # any <type>:<dir> pairs, at least one
+newproj-mono my-web go:api react:web    # any <type>:<dir> pairs, at least one; not vendor or node_modules
 ```
 
 ```
@@ -471,6 +479,8 @@ make personal-skills SRC=~/my-skills    # or any folder of <name>/SKILL.md
 It copies them to `personal-skills/` in this repo (gitignored), and both launchers mount that folder **read-only** over `~/.claude/skills`, so they load as personal skills, with their bare `/name`, as on the host. Run it again after changing them; the next jail picks up the new copy.
 
 It is a copy and not a mount of the original for three reasons: on macOS the podman machine only shares `$DEV_PROJECTS` and this repo, and sharing `~/.claude` would also hand the VM your host credentials; symlinks are resolved on the host instead of breaking inside the container; and on Linux only the copy gets relabelled by `:z`. The target only replaces a folder it created itself.
+
+Keep the skills outside `$DEV_PROJECTS`. The target refuses to copy anything from there, whether the folder itself is there or a symlink in it leads there: a jail working in that project could leave a link to any file of yours, and the copy would bring it into every jail. Links to anywhere else are resolved and copied.
 
 Read-only for the same reason as the devkit mount. `JAIL_PERSONAL_SKILLS_DIR=<dir>` mounts another folder (on macOS it has to be on a path the machine shares; the launchers refuse `/`, `$HOME` and `~/.claude`), `JAIL_PERSONAL_SKILLS_DIR=` none. Personal skills replace project skills with the same name, as they do on the host. Plugins and mods with hooks are not loaded this way.
 

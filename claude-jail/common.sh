@@ -315,6 +315,13 @@ JAIL_WATCH_MORE=()
 # report lists the ones that appear, or that are a symlink and change.
 JAIL_WATCH_RO=()
 
+# jail_printable TEXT: TEXT with its control characters as '?', for a name
+# that comes from the project (the jail can create it) on its way to your
+# terminal: an escape sequence there could rewrite or hide earlier lines.
+jail_printable() {
+  printf '%s' "${1//[[:cntrl:]]/?}"
+}
+
 # jail_ro_add REL: mount the project's REL read-only, if it exists and is not
 # queued yet. Uses jail_project_flags's locals 'here', 'ro_rels' and
 # 'ro_reals'; jail_ro_mounts turns them into flags.
@@ -330,7 +337,7 @@ JAIL_WATCH_RO=()
 jail_ro_add() {
   local real rel r
   case "/$1/" in
-    */../*) jail_die "the read-only path '$1' leads out of the project." \
+    */../*) jail_die "the read-only path '$(jail_printable "$1")' leads out of the project." \
       "Check JAIL_RO_PATHS, or ro_paths in the project's profile." ;;
   esac
   JAIL_WATCH_RO+=("$1")
@@ -338,7 +345,8 @@ jail_ro_add() {
   real="$(readlink -f "$here/$1")"
   case "$real/" in
     "$here"/?*) rel="${real#"$here"/}" ;;
-    *) printf 'NOTE: %s leads out of the project (to %s): not mounted in the jail.\n' "$1" "$real" >&2
+    *) printf 'NOTE: %s leads out of the project (to %s): not mounted in the jail.\n' \
+         "$(jail_printable "$1")" "$(jail_printable "$real")" >&2
        return 0 ;;
   esac
   for r in ${ro_rels[@]+"${ro_rels[@]}"}; do
@@ -414,7 +422,8 @@ jail_ro_gitrefs() {
     case "$line" in /*) common="$line" ;; *) common="$here/$dir/$line" ;; esac
     common="$(cd "$common" 2>/dev/null && pwd -P)" || common=""
     if [ -n "$common" ] && [ -n "${3:-}" ]; then
-      printf 'NOTE: %s/commondir makes git, here and on your host, read its config and hooks from %s.\n' "$dir" "$common" >&2
+      printf 'NOTE: %s/commondir makes git, here and on your host, read its config and hooks from %s.\n' \
+        "$(jail_printable "$dir")" "$(jail_printable "$common")" >&2
       printf '      A repository'\''s .git does not have one: look at it before you use git there.\n' >&2
     fi
     case "$common/" in
@@ -424,7 +433,8 @@ jail_ro_gitrefs() {
         jail_ro_add "$common/hooks"
         jail_ro_add "$common/config"
         jail_ro_add "$common/config.worktree" ;;
-      *) [ -n "${3:-}" ] || printf 'NOTE: %s/commondir points to a git directory outside the project (%s).\n' "$dir" "$common" >&2
+      *) [ -n "${3:-}" ] || printf 'NOTE: %s/commondir points to a git directory outside the project (%s).\n' \
+           "$(jail_printable "$dir")" "$(jail_printable "$common")" >&2
          common="" ;;
     esac
   fi
@@ -460,7 +470,7 @@ jail_ro_gitfile() {
     "$here"/?*)
       jail_ro_gitdir "${target#"$here"/}" "$(dirname "$1")" ;;
     *) printf 'NOTE: %s points to a git directory outside the project (%s):\n      git cannot use it inside the jail, and the jail cannot change it.\n' \
-         "$1" "$target" >&2 ;;
+         "$(jail_printable "$1")" "$(jail_printable "$target")" >&2 ;;
   esac
 }
 
@@ -1140,10 +1150,15 @@ jail_variant_pick() {
 # to its jail with --env-file. Unlike the secrets of a dev container (see
 # "Secrets"), this one is meant for the jail: the agent cannot work without
 # it, as Claude cannot without its login. It has to be private and outside
-# the projects.
+# the projects. Claude's jail never gets one: its key, if you use one, stays
+# with 'make claude-auth', and a claude.env written by hand is left out.
 jail_agent_env() {
   local file="$JAIL_AGENT_ENV_DIR/$JAIL_AGENT.env"
   [ -e "$file" ] || return 0
+  if [ "$JAIL_AGENT" = claude ]; then
+    printf "NOTE: %s is not passed to Claude's jail; a key for Claude belongs in 'make claude-auth'.\n" "$file" >&2
+    return 0
+  fi
   jail_outside_projects "$file" "the key file" \
     "Keep it in ~/.config/dev-infra/agents, or point JAIL_AGENT_ENV_DIR outside DEV_PROJECTS."
   jail_private_file "$file" ||

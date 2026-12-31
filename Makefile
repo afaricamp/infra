@@ -483,6 +483,10 @@ restore-snapshot: ## Put a project back as it was before a session (keeps the cu
 # breaking inside the container, and on Linux only the copy is relabelled.
 # Run it again after changing your skills. The .personal-skills marker means
 # the target only ever replaces a folder it created itself.
+# Nothing it copies may come from $DEV_PROJECTS, SRC itself or what a symlink
+# under it leads to: a jail can write there, and a link it leaves would pull
+# any file of yours into a folder every jail mounts. Links to anywhere else
+# are fine, since no jail can write outside the projects.
 personal-skills: ## Copy your Claude skills for the jail. Usage: make personal-skills [SRC=~/.claude/skills]
 	@src=$(call shquote,SRC); dest="$(JAIL_PERSONAL_SKILLS_DIR)"; \
 	 [ -n "$$src" ] || src="$$HOME/.claude/skills"; \
@@ -497,6 +501,16 @@ personal-skills: ## Copy your Claude skills for the jail. Usage: make personal-s
 	 fi; \
 	 n=0; for d in "$$src"/*/; do if [ -f "$$d"SKILL.md ]; then n=$$((n + 1)); fi; done; \
 	 if [ "$$n" -eq 0 ]; then echo "ERROR: no <name>/SKILL.md in $$src"; exit 1; fi; \
+	 projects="$$(cd "$(DEV_PROJECTS)" 2>/dev/null && pwd -P)"; \
+	 if [ -n "$$projects" ]; then \
+	   inside="$$(find -L "$$src" -exec readlink -f {} + 2>/dev/null | \
+	     awk -v p="$$projects/" 'index($$0 "/", p) == 1 { print "  " $$0; if (++n == 5) exit }')"; \
+	   if [ -n "$$inside" ]; then \
+	     echo "ERROR: $$src leads into DEV_PROJECTS ($$projects), where a jail can change what it holds:"; \
+	     printf '%s\n' "$$inside"; \
+	     echo "Keep your skills outside DEV_PROJECTS (SRC=<dir> picks another folder)."; exit 1; \
+	   fi; \
+	 fi; \
 	 rm -rf "$$dest.tmp" && mkdir -p "$$dest.tmp" && cp -RL "$$src"/. "$$dest.tmp"/ && \
 	 printf 'Copied from %s by make personal-skills; replaced on every run.\n' "$$src" > "$$dest.tmp/.personal-skills" && \
 	 rm -rf "$$dest" && mv "$$dest.tmp" "$$dest" && \
