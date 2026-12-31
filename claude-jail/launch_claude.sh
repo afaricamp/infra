@@ -52,7 +52,9 @@ jail_services_start
 jail_open_proxy
 
 # Arguments are handed to claude: 'claude-jail --resume', 'claude-jail -p ...'
-podman run --rm \
+# --init: podman's init (catatonit) is PID 1 and reaps the processes whose
+# parent is gone; claude as PID 1 left them as zombies.
+podman run --rm --init \
   "${JAIL_FLAGS[@]}" \
   --label dev-infra.open-proxy="$JAIL_OPEN_PROXY" \
   "${JAIL_OPEN_FLAGS[@]}" \

@@ -874,7 +874,8 @@ jail_watch_report() {
 # 'snapshot = on' in a project's profile (or JAIL_SNAPSHOT=on) makes both
 # launchers save the project before the jail starts: a tar.gz of the whole
 # directory, .git included, without the dependency folders (JAIL_SNAPSHOT_
-# EXCLUDE, by name at any depth: node_modules vendor), in
+# EXCLUDE, by name at any depth: node_modules vendor .pnpm-store; pnpm
+# puts its store at the root of a project on its own filesystem), in
 #   $JAIL_SNAPSHOTS_DIR/<project>/<date>-<time>.tar.gz
 # outside every project, where the jail cannot reach it (in the project, the
 # jail could delete it along with everything else). Only you can read it: it
@@ -886,7 +887,7 @@ jail_watch_report() {
 # symlinks, never followed.
 # 'make restore-snapshot PROJECT=<path>' puts one back (snapshot.sh).
 JAIL_SNAPSHOTS_DIR="${JAIL_SNAPSHOTS_DIR:-$HOME/.local/share/dev-infra/snapshots}"
-JAIL_SNAPSHOT_EXCLUDE="${JAIL_SNAPSHOT_EXCLUDE-node_modules vendor}"
+JAIL_SNAPSHOT_EXCLUDE="${JAIL_SNAPSHOT_EXCLUDE-node_modules vendor .pnpm-store}"
 JAIL_SNAPSHOT_KEEP="${JAIL_SNAPSHOT_KEEP:-5}"
 
 # jail_project_rel: the current directory's path under $DEV_PROJECTS (a
@@ -2006,6 +2007,11 @@ jail_open_proxy() {
     -e https_proxy="$url" -e http_proxy="$url"
     -e NO_PROXY="$no_proxy" -e no_proxy="$no_proxy"
     -e NODE_USE_ENV_PROXY=1
+    # The session network has no DNS, so podman would copy the host's
+    # resolv.conf in, and with it the LAN's DNS servers (often the router's
+    # address). None of them is reachable; this keeps them out of the jail,
+    # and a lookup fails at once. The proxy does its own lookups.
+    --dns 127.0.0.1
   )
 }
 

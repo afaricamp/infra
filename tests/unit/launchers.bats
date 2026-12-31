@@ -20,6 +20,7 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   [ "$status" -eq 0 ]
   local args; args="$(run_args)"
   has_line "$args" --rm
+  has_line "$args" --init
   has_pair "$args" --cap-drop ALL
   has_pair "$args" --userns keep-id:uid=1000,gid=1000
   has_pair "$args" -v "$PROJ:/home/claudeuser/project:z"
@@ -47,6 +48,7 @@ launch_jailed() { run bash -c 'cd "$1" && shift && "$@"' _ "${DIR:-$PROJ}" "$REP
   has_line "$args" http_proxy=http://claude-open-proxy:3128
   has_line "$args" NO_PROXY=localhost,127.0.0.1
   has_line "$args" NODE_USE_ENV_PROXY=1
+  has_pair "$args" --dns 127.0.0.1
   has_pair "$args" --label dev-infra.open-proxy=claude-open-proxy
   # At exit: the proxy leaves the network, and the network goes.
   grep -qx "network disconnect -f $net claude-open-proxy" "$STUB_LOG"

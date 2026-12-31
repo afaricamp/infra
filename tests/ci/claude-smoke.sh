@@ -12,8 +12,10 @@
 # on macOS set SMOKE_TMPDIR to a directory the podman machine shares (it holds
 # the throwaway project the launcher mounts).
 # It builds and removes its own image and volumes (claude-jail:smoke, the
-# full variant only, and claudesmoke-*), and keeps the launcher's snapshot and profiles in its own
-# temporary directory, so your real ones are never touched.
+# full variant only, and claudesmoke-*), its own open proxy for step 3
+# (claudesmoke-open-proxy, its image and network), and keeps the launcher's
+# snapshot and profiles in its own temporary directory, so your real ones are
+# never touched.
 # =============================================================================
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)"
@@ -21,13 +23,20 @@ cd "$REPO"
 
 IMAGE=localhost/claude-jail:smoke
 export JAIL_IMAGE="$IMAGE" JAIL_VOLUME_PREFIX=claudesmoke JAIL_PERSONAL_SKILLS_DIR=
+# claude-jail goes out only through the open proxy: step 3 starts one of its own.
+export JAIL_OPEN_PROXY=claudesmoke-open-proxy \
+  JAIL_OPEN_PROXY_IMAGE=localhost/claudesmoke-open-proxy:latest \
+  JAIL_NET_OPEN_EGRESS=claudesmoke-open-egress \
+  JAIL_NET_SESSION_PREFIX=claudesmoke-session
 
 tmp="$(mktemp -d "${SMOKE_TMPDIR:-${TMPDIR:-/tmp}}/claudesmoke.XXXXXX")"
 export JAIL_PROFILES_DIR="$tmp/profiles" JAIL_SNAPSHOTS_DIR="$tmp/snapshots"
 cleanup() {
   rm -rf -- "$tmp"
   podman volume rm -f claudesmoke-home claudesmoke-gopath claudesmoke-gocache >/dev/null 2>&1 || true
-  podman rmi -f "$IMAGE" >/dev/null 2>&1 || true
+  podman rm -f "$JAIL_OPEN_PROXY" >/dev/null 2>&1 || true
+  podman network rm "$JAIL_NET_OPEN_EGRESS" >/dev/null 2>&1 || true
+  podman rmi -f "$IMAGE" "$JAIL_OPEN_PROXY_IMAGE" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -43,6 +52,7 @@ podman run --rm "$IMAGE" --version
 step "3. through the launcher, with every mount"
 export DEV_PROJECTS="$tmp/projects"
 mkdir -p "$DEV_PROJECTS/smoke"
+claude-jail/egress-hardening/setup-open-proxy.sh
 (cd "$DEV_PROJECTS/smoke" && "$REPO/claude-jail/launch_claude.sh" --version)
 
 step "4. the devkit plugin validates"

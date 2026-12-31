@@ -78,6 +78,18 @@ via_proxy() {
   fi
 }
 
+@test "open proxy: none of the host's DNS servers in the jail, and an init as PID 1" {
+  # resolv.conf: only the loopback podman was given, not the host's (the
+  # LAN's) servers.
+  jail bash -c 'grep "^nameserver" /etc/resolv.conf'
+  [ "$status" -eq 0 ]
+  [ "$output" = "nameserver 127.0.0.1" ] || { echo "resolv.conf: $output" >&2; false; }
+  # podman's init is PID 1, so the jail's orphans are reaped.
+  jail bash -c 'tr "\0" " " </proc/1/cmdline'
+  [ "$status" -eq 0 ]
+  contains "$output" "init"
+}
+
 @test "open proxy: the LAN, this host and every private address are refused" {
   local gw
   # This host as podman sees it, and the gateway of a podman network.
