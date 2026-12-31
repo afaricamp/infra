@@ -149,6 +149,20 @@ setup() {
   grep -qE '^ +created +release.sh$' <<<"$output"
 }
 
+@test "on exit, the launcher lists the read-only paths and symlinks Claude created" {
+  # A line break in a folder's name does not stop the launch or hide what is in it.
+  mkdir -p "$PROJ/api" "$PROJ/.git" "$PROJ/$(printf 'a\nb')/.devcontainer"
+  jail sh -c 'mkdir .idea api/.devcontainer && echo "{}" > api/.devcontainer/devcontainer.json &&
+    mkdir .git/hooks && ln -s ../../run.sh .git/hooks/pre-commit && ln -s /home/claudeuser .vscode &&
+    ! touch "$(printf "a\nb")/.devcontainer/x"'
+  echo "$output"
+  [ "$status" -eq 0 ]
+  grep -qE '^ +created +\.idea/$' <<<"$output"
+  grep -qE '^ +created +api/\.devcontainer/$' <<<"$output"
+  grep -qE '^ +created +\.git/hooks/pre-commit -> \.\./\.\./run\.sh$' <<<"$output"
+  grep -qE '^ +created +\.vscode -> /home/claudeuser$' <<<"$output"
+}
+
 @test "memory and pids limits are enforced" {
   [ "$(podman info --format '{{.Host.CgroupsVersion}}')" = v2 ] || skip "needs cgroups v2"
   # Rootless podman can only apply limits through systemd, with the memory
