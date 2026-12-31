@@ -66,6 +66,27 @@ EOF
   [ "$(section "$output" "Allowed:" | awk '{print $2, $6}')" = "a.anthropic.com:443 09:00:01" ]
 }
 
+@test "egress-log: control characters in a host name do not reach the terminal" {
+  esc="$(printf '\033')" tab="$(printf '\t')"
+  cat > "$BATS_TEST_TMPDIR/log" <<EOF
+CONNECT   Nov 26 09:00:00.001 [1]: Request (file descriptor 4): CONNECT a${esc}[2Kb.com:443 HTTP/1.1
+NOTICE    Nov 26 09:00:00.002 [1]: Proxying refused on filtered domain "a${esc}[2Kb.com"
+CONNECT   Nov 26 09:00:00.003 [1]: Request (file descriptor 5): CONNECT c${tab}d.com:443 HTTP/1.1
+NOTICE    Nov 26 09:00:00.004 [1]: Proxying refused on filtered domain "c${tab}d.com"
+EOF
+  STUB_PROXY_LOG="$BATS_TEST_TMPDIR/log" run "$EGRESS_LOG"
+  [ "$status" -eq 0 ]
+  [ "$(section "$output" "Denied, not on the allowlist:" | awk '{print $1, $2}')" = "1 a?[2kb.com:443
+1 c?d.com:443" ]
+  not grep -q "$esc" <<<"$output"
+
+  STUB_PROXY_LOG="$BATS_TEST_TMPDIR/log" run "$EGRESS_LOG" --follow
+  [ "$status" -eq 0 ]
+  contains "$output" "denied  a?[2kb.com:443  (not on the allowlist)"
+  contains "$output" "denied  c?d.com:443  (not on the allowlist)"
+  not grep -q "$esc" <<<"$output"
+}
+
 @test "egress-log: --since and --follow reach podman logs; follow prints one line per decision" {
   run "$EGRESS_LOG" --since 2h --follow
   [ "$status" -eq 0 ]

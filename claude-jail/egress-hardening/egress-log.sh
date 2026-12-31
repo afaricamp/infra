@@ -57,7 +57,10 @@ parse='
 function when(  t) { t = $4; sub(/\.[0-9]+$/, "", t); return $2 " " $3 " " t }
 function quoted() { match($0, /"[^"]*"/); return tolower(substr($0, RSTART + 1, RLENGTH - 2)) }
 function port_of(host) { return (host in port_for) ? port_for[host] : "443" }
+# The host names come from the jail: control characters, which could rewrite
+# lines on your terminal or split a record (a tab), are printed as "?".
 function decide(cat, target, why) {
+  gsub(/[[:cntrl:]]/, "?", target)
   if (follow) {
     printf "%s  %-7s %s%s\n", when(), (cat == "4" ? "allowed" : cat == "3" ? "failed" : "denied"), target, (why == "" ? "" : "  (" why ")")
     fflush()

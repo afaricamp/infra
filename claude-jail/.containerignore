@@ -1,5 +1,7 @@
-# The jail build context only needs the Containerfile and claude-bin.
-# Nothing else has any business travelling to the build backend.
-egress-hardening/
-launch_claude.sh
-common.sh
+# The jail image copies claude-bin and nothing else from this folder (the
+# Containerfile itself is read from here too). Everything else stays out of
+# the build context: the scripts, egress-hardening/, claude-bin.info and a
+# download in progress (claude-bin.new).
+*
+!Containerfile
+!claude-bin

@@ -30,7 +30,7 @@ A folder named like the agent (lowercase letters, digits and `-`) with three fil
 
 - **`allowlist`.** The hosts it needs with `agent-jailed`, one tinyproxy pattern per line, like `claude-jail/egress-hardening/allowlist`. Its jail goes through a proxy of its own with these hosts and the project's `allowlist`, never Claude's.
 
-Its API key, if it needs one, goes in `~/.config/dev-infra/agents/<name>.env`, and only its jail gets it. `make agent-env AGENT=<name>` writes that file, mode 600, starting from an optional fourth file, `env.example`: the variables the agent reads, commented out.
+Its API key, if it needs one, goes in `~/.config/dev-infra/agents/<name>.env`, and only its jail gets it. `make agent-env AGENT=<name>` writes that file, mode 600, starting from an optional fourth file, `env.example`: the variables the agent reads, commented out. Claude has no such file: a `claude.env` there is left out of Claude's jail, with a note, and a key for Claude goes in `make claude-auth`.
 
 Before adding one, run it behind a proxy that logs what it asks for (the README's [Other agents](../README.md#other-agents) says what Aider and Codex did): turn off whatever reaches hosts it does not need for its work, in its image, rather than adding those hosts to its allowlist.
 

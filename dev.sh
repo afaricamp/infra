@@ -152,6 +152,9 @@ newproj-mono() {
     fi
     case "$dir" in
       ''|*/*|.*) echo "newproj-mono: '$dir' has to be a plain directory name" >&2; return 1 ;;
+      # The launchers skip these names when they look for nested
+      # .devcontainer folders, and so do the exit report and the snapshots.
+      vendor|node_modules) echo "newproj-mono: '$dir' is a name the jail skips (dependencies); pick another" >&2; return 1 ;;
     esac
     case "$dirs" in
       *" $dir "*) echo "newproj-mono: '$dir' is used twice" >&2; return 1 ;;

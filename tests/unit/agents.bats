@@ -156,9 +156,19 @@ define() {
   has_pair "$(run_args)" --env-file "$JAIL_AGENT_ENV_DIR/tool.env"
   not grep -q not-printed <<<"$output"
 
-  # Not to Claude's jail, which has no file of its own here.
+  # Not to Claude's jail, which has no file of its own here: not even a
+  # claude.env written by hand (a key there would be in the jail).
   launch
   not grep -q -- --env-file <<<"$(run_args)"
+  (umask 077 && echo 'ANTHROPIC_API_KEY=not-printed' > "$JAIL_AGENT_ENV_DIR/claude.env")
+  launch
+  [ "$status" -eq 0 ]
+  not grep -q -- --env-file <<<"$(run_args)"
+  contains "$output" "NOTE: $JAIL_AGENT_ENV_DIR/claude.env is not passed to Claude's jail"
+  launch_jailed
+  [ "$status" -eq 0 ]
+  not grep -q -- --env-file <<<"$(run_args)"
+  rm -f "$JAIL_AGENT_ENV_DIR/claude.env"
 
   chmod 644 "$JAIL_AGENT_ENV_DIR/tool.env"
   rm -f "$STUB_LOG.run"
